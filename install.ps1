@@ -368,6 +368,7 @@ function Ask-DesktopShortcut() {
 # Rueckgabe: Absoluter Pfad zu `electron.exe`.
 #
 function Resolve-ElectronExe([string]$targetInstallDir) {
+  $minBytes = 10485760
   $candidates = @(
     (Join-Path $targetInstallDir "node_modules\electron"),
     (Join-Path $targetInstallDir "apps\desktop\node_modules\electron")
@@ -384,19 +385,19 @@ function Resolve-ElectronExe([string]$targetInstallDir) {
       if (-not [string]::IsNullOrWhiteSpace($rel)) {
         $relWin = $rel.Trim().Replace("/", "\")
         $full = Join-Path (Join-Path $electronDir "dist") $relWin
-        # Ersten physisch vorhandenen Treffer direkt zurueckgeben
-        if (Test-Path -LiteralPath $full -PathType Leaf) {
+        # Treffer nur akzeptieren, wenn die Datei existiert und mindestens 10 MB gross ist (nicht abgeschnitten)
+        if ((Test-Path -LiteralPath $full -PathType Leaf) -and ((Get-Item -LiteralPath $full).Length -ge $minBytes)) {
           return $full
         }
       }
     }
     $fallback = Join-Path $electronDir "dist\electron.exe"
-    # Fallback auf den Standardpfad dist\electron.exe, falls path.txt fehlt oder veraltet ist
-    if (Test-Path -LiteralPath $fallback -PathType Leaf) {
+    # Fallback auf den Standardpfad dist\electron.exe inklusive 10-MB-Mindestgroessenpruefung
+    if ((Test-Path -LiteralPath $fallback -PathType Leaf) -and ((Get-Item -LiteralPath $fallback).Length -ge $minBytes)) {
       return $fallback
     }
   }
-  throw "Electron-Binary (electron.exe) wurde im Installationsordner nicht gefunden."
+  throw "Electron-Binary (electron.exe) wurde im Installationsordner nicht gefunden oder ist unvollst${ae}ndig."
 }
 
 #
@@ -522,6 +523,13 @@ try {
   # Fehlercode aus `bin/install.mjs` unveraendert als Installationsabbruch weiterreichen
   if ($LASTEXITCODE -ne 0) {
     throw "Die Installation wurde mit Fehlercode $LASTEXITCODE beendet."
+  }
+
+  # Explizit pruefen, ob der Build wirklich abgeschlossen wurde (verhindert stille Vorab-Exits von Node)
+  $rendererIndex = Join-Path $InstallDir "apps\desktop\dist\index.html"
+  $electronMain = Join-Path $InstallDir "apps\desktop\dist-electron\main.js"
+  if (-not (Test-Path -LiteralPath $rendererIndex -PathType Leaf) -or -not (Test-Path -LiteralPath $electronMain -PathType Leaf)) {
+    throw "Die Desktop-Anwendung wurde nicht vollst${ae}ndig gebaut (dist\index.html oder dist-electron\main.js fehlt)."
   }
 
   # Schritt [4/4] direkt im laufenden PowerShell-Prozess erledigen (0 Kind-powershell.exe-Aufrufe)

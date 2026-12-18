@@ -87,7 +87,7 @@ export function App() {
   const [history, setHistory] = useState<ImportHistoryEntry[]>([]);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showConnectModal, setShowConnectModal] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.2.4');
+  const [appVersion, setAppVersion] = useState('1.2.5');
   const [updateState, setUpdateState] = useState<HeaderUpdateState | null>(null);
 
   // Synchronisiert die Tailwind-`dark`-CSS-Klasse am Wurzelelement `<html>` bei Theme-Wechsel

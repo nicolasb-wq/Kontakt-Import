@@ -12,20 +12,22 @@
  * Ablauf in vier Schritten:
  * 1. CLI-Argumente und Zielverzeichnis bestimmen, bestehende Quell-/Build-Artefakte bereinigt aktualisieren
  *    (unter Erhalt von `node_modules`, `.env` und portabler `runtime`).
- * 2. Abhängigkeiten via `npm install` einrichten.
- * 3. Electron-Desktop-Binary prüfen bzw. notfalls per direktem GitHub-Fallback inkl. SHA-256 laden und
- *    alle Workspaces (`@kontakt-import/shared`, `@kontakt-import/backend`, `@kontakt-import/desktop`) bauen.
+ * 2. Abhängigkeiten via `npm install` einrichten (Electron-Postinstall wird dabei übersprungen,
+ *    um den bekannten `extract-zip`/`yauzl`-Backpressure-Bug unter Node.js 24.16+/26.x zu umgehen).
+ * 3. Electron-Desktop-Binary direkt von GitHub Releases inkl. SHA-256 laden, plattformnativ
+ *    (`System32\tar.exe` / `ditto` / `unzip`) bzw. mit synchronem `node:zlib`-Fallback entpacken
+ *    und alle Workspaces (`@kontakt-import/shared`, `@kontakt-import/backend`, `@kontakt-import/desktop`) bauen.
  * 4. Optional Startmenü-/Desktop-Verknüpfung anlegen und die Desktop-Anwendung entkoppelt starten.
  */
 
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 // Absoluten Pfad zum Skript und zum Wurzelverzeichnis des Pakets auflösen (unabhängig vom aktuellen CWD)
 const __filename = fileURLToPath(import.meta.url);
@@ -239,19 +241,31 @@ function copyProjectFiles(sourceRoot, installDir) {
 
 /**
  * Erzeugt eine bereinigte Umgebung für `node`- und `npm`-Kindprozesse.
- * Verhindert, dass gesetzte Variablen wie `NODE_ENV=production` DevDependencies (Vite/TypeScript)
- * überspringen oder `ELECTRON_SKIP_BINARY_DOWNLOAD` den Electron-Download blockiert.
+ * Löscht störende Umgebungsvariablen case-insensitiv (wichtig unter Windows, weil `{ ...process.env }`
+ * dort als normales case-sensitives Objekt vorliegt) und erlaubt optionale Zusatzvariablen wie
+ * `ELECTRON_SKIP_BINARY_DOWNLOAD=1` während `npm install`.
  *
+ * @param {Record<string, string>} [extraEnv] Zusätzliche Umgebungsvariablen, die gezielt überschrieben werden.
  * @returns {NodeJS.ProcessEnv} Bereinigtes Environment-Objekt mit aktiviertem `npm_config_ignore_scripts=false`.
  */
-function buildCleanEnv() {
+function buildCleanEnv(extraEnv = {}) {
+  const blockedKeys = new Set([
+    'node_env',
+    'electron_skip_binary_download',
+    'electron_override_dist_path',
+    'npm_config_platform',
+    'npm_config_arch',
+  ]);
   const cleanEnv = { ...process.env };
-  delete cleanEnv.NODE_ENV;
-  delete cleanEnv.ELECTRON_SKIP_BINARY_DOWNLOAD;
-  delete cleanEnv.ELECTRON_OVERRIDE_DIST_PATH;
-  delete cleanEnv.npm_config_platform;
-  delete cleanEnv.npm_config_arch;
+  // Alle blockierten Schlüssel unabhängig von Groß-/Kleinschreibung entfernen
+  for (const key of Object.keys(cleanEnv)) {
+    // Passende Variante (z. B. `ELECTRON_SKIP_BINARY_DOWNLOAD` oder `electron_skip_binary_download`) löschen
+    if (blockedKeys.has(key.toLowerCase())) {
+      delete cleanEnv[key];
+    }
+  }
   cleanEnv.npm_config_ignore_scripts = 'false';
+  Object.assign(cleanEnv, extraEnv);
   return cleanEnv;
 }
 
@@ -260,12 +274,13 @@ function buildCleanEnv() {
  *
  * @param {string[]} args Kommandozeilen-Argumente für `node`.
  * @param {string} cwd Arbeitsverzeichnis des Kindprozesses.
+ * @param {Record<string, string>} [extraEnv] Optionale Zusatzvariablen für die Kindprozess-Umgebung.
  * @throws {Error} Wenn der Prozess nicht gestartet werden konnte oder einen Exit-Code ungleich 0 liefert.
  */
-function runNodeOrThrow(args, cwd) {
+function runNodeOrThrow(args, cwd, extraEnv = {}) {
   const res = spawnSync(process.execPath, args, {
     cwd,
-    env: buildCleanEnv(),
+    env: buildCleanEnv(extraEnv),
     stdio: 'inherit',
     shell: false,
   });
@@ -303,20 +318,21 @@ function findNpmCli() {
  *
  * @param {string[]} args Argumentliste für `npm` (z. B. `['install', ...]`).
  * @param {string} cwd Ziel-Arbeitsverzeichnis.
+ * @param {Record<string, string>} [extraEnv] Optionale Zusatzvariablen für die Kindprozess-Umgebung.
  * @throws {Error} Wenn der `npm`-Aufruf fehlschlägt.
  */
-function runNpmOrThrow(args, cwd) {
+function runNpmOrThrow(args, cwd, extraEnv = {}) {
   const npmCli = findNpmCli();
   // Falls `npm-cli.js` direkt gefunden wurde, ohne Shell-Umweg über Node ausführen
   if (npmCli) {
-    runNodeOrThrow([npmCli, ...args], cwd);
+    runNodeOrThrow([npmCli, ...args], cwd, extraEnv);
     return;
   }
 
   const command = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   const res = spawnSync(command, args, {
     cwd,
-    env: buildCleanEnv(),
+    env: buildCleanEnv(extraEnv),
     stdio: 'inherit',
     shell: process.platform === 'win32',
   });
@@ -353,10 +369,125 @@ function getElectronPlatformExecutable() {
 }
 
 /**
+ * Entpackt ein ZIP-Archiv zu 100 % synchron mit Bordmitteln (`node:fs`, `node:path`, `node:zlib`).
+ * Wichtig als ausfallsicherer Ersatz für `extract-zip@2.0.1` / `yauzl@2.x`, die unter Node.js 24.16+/26.x
+ * bei großen Dateien (wie `electron.exe`) in einen Backpressure-Deadlock laufen können.
+ * Schützt zudem explizit gegen Zip-Slip-Pfadausbrüche (`../`) und lehnt ZIP64-Archive sauber ab.
+ *
+ * @param {string} zipPath Absoluter Pfad zur heruntergeladenen `.zip`-Datei.
+ * @param {string} destDir Zielverzeichnis, in das der Archivinhalt entpackt wird.
+ * @throws {Error} Bei ungültigem/ZIP64-Archiv, unsicheren Pfaden oder Komprimierungs-/Größenfehlern.
+ */
+export function extractZipPureNodeSync(zipPath, destDir) {
+  const buf = fs.readFileSync(zipPath);
+  // Ein gültiges ZIP enthält mindestens den 22 Byte langen End-of-Central-Directory-Header
+  if (buf.length < 22) {
+    throw new Error('Ungültige ZIP-Datei (kleiner als 22 Bytes).');
+  }
+
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, buf.length - 65557);
+  // End-of-Central-Directory-Signatur (0x06054b50) rückwärts innerhalb des maximalen Kommentarbereichs suchen
+  for (let pos = buf.length - 22; pos >= minOffset; pos -= 1) {
+    // Signaturtreffer sofort merken und Suche abbrechen
+    if (buf.readUInt32LE(pos) === 0x06054b50) {
+      eocdOffset = pos;
+      break;
+    }
+  }
+  // Ohne EOCD-Signatur ist die Datei kein gültiges bzw. vollständiges ZIP-Archiv
+  if (eocdOffset === -1) {
+    throw new Error('ZIP-End-of-Central-Directory (EOCD) nicht gefunden.');
+  }
+
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  // ZIP64-Archive (Sentinel-Werte 0xffff / 0xffffffff) sauber abweisen, statt falsche Offsets zu lesen
+  if (totalEntries === 0xffff || cdOffset === 0xffffffff || cdOffset >= buf.length) {
+    throw new Error('ZIP64-Archive oder ungültige Central-Directory-Offsets werden nicht unterstützt.');
+  }
+
+  const absDest = path.resolve(destDir);
+  fs.mkdirSync(absDest, { recursive: true });
+
+  let offset = cdOffset;
+  // Alle Einträge des Central Directory sequenziell validieren und synchron extrahieren
+  for (let i = 0; i < totalEntries; i += 1) {
+    // Grundheader-Grenzen vor dem Auslesen prüfen
+    if (offset + 46 > buf.length || buf.readUInt32LE(offset) !== 0x02014b50) {
+      throw new Error(`Ungültiger Central-Directory-Eintrag an Position ${offset}.`);
+    }
+
+    const compressionMethod = buf.readUInt16LE(offset + 10);
+    const compressedSize = buf.readUInt32LE(offset + 20);
+    const uncompressedSize = buf.readUInt32LE(offset + 24);
+    const fileNameLen = buf.readUInt16LE(offset + 28);
+    const extraLen = buf.readUInt16LE(offset + 30);
+    const commentLen = buf.readUInt16LE(offset + 32);
+    const localHeaderOffset = buf.readUInt32LE(offset + 42);
+    const entryName = buf.toString('utf8', offset + 46, offset + 46 + fileNameLen);
+
+    offset += 46 + fileNameLen + extraLen + commentLen;
+
+    // ZIP64-Sentinelwerte auf Dateiebene ebenfalls sauber ablehnen
+    if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localHeaderOffset === 0xffffffff) {
+      throw new Error(`ZIP64-Eintrag wird nicht unterstützt: ${entryName}`);
+    }
+
+    const targetPath = path.resolve(absDest, entryName);
+    // Zip-Slip-Schutz: Zielpfad muss zwingend innerhalb des Zielordners liegen
+    if (targetPath !== absDest && !targetPath.startsWith(absDest + path.sep)) {
+      throw new Error(`Unsicherer ZIP-Pfad blockiert: ${entryName}`);
+    }
+
+    // Reines Wurzelverzeichnis-Element überspringen
+    if (targetPath === absDest) {
+      continue;
+    }
+
+    // Verzeichniseinträge rekursiv anlegen und zum nächsten Eintrag springen
+    if (entryName.endsWith('/')) {
+      fs.mkdirSync(targetPath, { recursive: true });
+      continue;
+    }
+
+    // Local-File-Header prüfen, um den exakten Beginn der Nutzdaten zu bestimmen
+    if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw new Error(`Ungültiger Local-File-Header für Eintrag: ${entryName}`);
+    }
+    const lfNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+    const lfExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + lfNameLen + lfExtraLen;
+    // Prüfen, dass alle komprimierten Bytes tatsächlich im Buffer vorhanden sind
+    if (dataStart + compressedSize > buf.length) {
+      throw new Error(`Abgeschnittene Daten für ZIP-Eintrag: ${entryName}`);
+    }
+
+    const compressedData = buf.subarray(dataStart, dataStart + compressedSize);
+    let content;
+    // Methode 0 (Store / unkomprimiert) direkt übernehmen, Methode 8 (Deflate) synchron dekomprimieren
+    if (compressionMethod === 0) {
+      content = compressedData;
+    } else if (compressionMethod === 8) {
+      content = zlib.inflateRawSync(compressedData);
+    } else {
+      throw new Error(`Nicht unterstützte ZIP-Komprimierungsmethode (${compressionMethod}) bei: ${entryName}`);
+    }
+
+    // Extrahierte Dateigröße gegen den Header-Sollwert abgleichen
+    if (content.length !== uncompressedSize) {
+      throw new Error(`Größenabweichung beim Entpacken von ${entryName} (${content.length} != ${uncompressedSize}).`);
+    }
+
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, content);
+  }
+}
+
+/**
  * Lädt die passende Electron-ZIP-Datei direkt von GitHub Releases herunter, verifiziert wenn vorhanden
- * deren SHA-256-Prüfsumme gegen `checksums.json` und entpackt sie nach `electron/dist`.
- * Wichtig als Ausfallsicherheit, falls das reguläre `electron/install.js`-Postinstall-Skript
- * durch Proxy-, Firewall- oder Antiviren-Regeln blockiert wurde.
+ * deren SHA-256-Prüfsumme gegen `checksums.json` und entpackt sie ohne `extract-zip`/`yauzl`
+ * plattformnativ (`System32\tar.exe` / `ditto` / `unzip`) bzw. mit synchronem `node:zlib`-Fallback.
  *
  * @param {string} electronDir Absoluter Pfad zum installierten `node_modules/electron`-Ordner.
  * @returns {Promise<void>}
@@ -385,12 +516,12 @@ async function downloadElectronBinaryDirectly(electronDir) {
         expectedHash = checksums[zipName].trim().toLowerCase();
       }
     } catch {
-      // Beschädigte oder fehlende checksums.json blockiert den Fallback nicht zwingend
+      // Beschädigte oder fehlende checksums.json blockiert den Download nicht zwingend
     }
   }
 
   const tempZip = path.join(os.tmpdir(), `electron-fallback-${process.pid}-${Date.now()}.zip`);
-  console.log(`[Kontakt-Import] Direkter Fallback-Download für Desktop-Runtime (${zipName})...`);
+  console.log(`[Kontakt-Import] Lade Desktop-Runtime direkt von GitHub (${zipName})...`);
 
   // Sicherstellen, dass das temporäre ZIP-Archiv im Erfolgs- wie Fehlerfall wieder gelöscht wird
   try {
@@ -430,38 +561,43 @@ async function downloadElectronBinaryDirectly(electronDir) {
     }
 
     const distDir = path.join(electronDir, 'dist');
+    const absDistDir = path.resolve(distDir);
     // Eventuelle Teilreste vorheriger Entpack-Versuche vor Neuaufbau löschen
-    if (fs.existsSync(distDir)) {
-      fs.rmSync(distDir, { recursive: true, force: true });
+    if (fs.existsSync(absDistDir)) {
+      fs.rmSync(absDistDir, { recursive: true, force: true });
     }
-    fs.mkdirSync(distDir, { recursive: true });
+    fs.mkdirSync(absDistDir, { recursive: true });
 
-    // Plattformgerecht entpacken, damit Dateirechte und macOS-App-Symlinks intakt bleiben
+    // Plattformgerecht und komplett ohne `extract-zip`/`yauzl` entpacken
     if (process.platform === 'win32') {
-      const absDistDir = path.resolve(distDir);
       let extracted = false;
-      const req = createRequire(path.join(electronDir, 'package.json'));
+      const systemTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+      const tarBin = fs.existsSync(systemTar) ? systemTar : 'tar.exe';
 
-      // 1. Primär reines Node.js (`extract-zip`, direkte Abhängigkeit von electron) nutzen — 0 powershell.exe-Aufrufe
-      try {
-        const extractZip = req('extract-zip');
-        await extractZip(tempZip, { dir: absDistDir });
+      // 1. Primär Windows-System-`tar.exe` (bsdtar in System32) nutzen — vermeidet Git-Bash-GNU-tar und PowerShell
+      const tarEx = spawnSync(tarBin, ['-xf', tempZip, '-C', absDistDir], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      // Erfolg nur akzeptieren, wenn System32\tar.exe ohne Startfehler und mit Exit-Code 0 beendet wurde
+      if (!tarEx.error && tarEx.status === 0) {
         extracted = true;
-      } catch (err) {
+      } else {
         console.warn(
-          '[Kontakt-Import] Hinweis: Node-Entpacken fehlgeschlagen, versuche Windows tar.exe:',
-          err instanceof Error ? err.message : err,
+          '[Kontakt-Import] Hinweis: Windows tar.exe fehlgeschlagen, nutze synchronen Node.js-Entpacker:',
+          tarEx.error ? tarEx.error.message : String(tarEx.stderr || tarEx.stdout || ''),
         );
       }
 
-      // 2. Fallback 1: Windows-Bordmittel `tar.exe` (ab Windows 10 1803 / Windows 11 enthalten) ohne PowerShell
+      // 2. Fallback 1: 100 % synchroner reiner Node.js-Entpacker (`node:zlib`), immun gegen Node-24/26-Stream-Stalls
       if (!extracted) {
-        const tarEx = spawnSync('tar.exe', ['-xf', tempZip, '-C', absDistDir], {
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
-        // Erfolg nur akzeptieren, wenn tar.exe ohne Startfehler und mit Exit-Code 0 beendet wurde
-        if (!tarEx.error && tarEx.status === 0) {
+        try {
+          extractZipPureNodeSync(tempZip, absDistDir);
           extracted = true;
+        } catch (err) {
+          console.warn(
+            '[Kontakt-Import] Hinweis: Synchroner Node.js-Entpacker fehlgeschlagen, versuche PowerShell-Fallback:',
+            err instanceof Error ? err.message : err,
+          );
         }
       }
 
@@ -489,29 +625,61 @@ async function downloadElectronBinaryDirectly(electronDir) {
         }
       }
     } else if (process.platform === 'darwin') {
-      const ex = spawnSync('ditto', ['-xk', tempZip, distDir], { stdio: 'inherit' });
+      const ex = spawnSync('ditto', ['-xk', tempZip, absDistDir], { stdio: 'inherit' });
       // macOS benötigt `ditto`, um Framework-Symlinks innerhalb von Electron.app korrekt zu erhalten
       if (ex.status !== 0) {
         throw new Error(`Entpacken von ${zipName} mit ditto fehlgeschlagen.`);
       }
     } else {
-      const ex = spawnSync('unzip', ['-oq', tempZip, '-d', distDir], { stdio: 'inherit' });
-      // Falls `unzip` auf minimalen Linux-Systemen fehlt, auf das relativ zu electron aufgelöste `extract-zip` ausweichen
-      if (ex.error || ex.status !== 0) {
-        const req = createRequire(path.join(electronDir, 'package.json'));
-        const extractZip = req('extract-zip');
-        await extractZip(tempZip, { dir: path.resolve(distDir) });
+      let extracted = false;
+      const ex = spawnSync('unzip', ['-oq', tempZip, '-d', absDistDir], { stdio: 'inherit' });
+      // Linux-Primärpfad über `unzip` bewerten
+      if (!ex.error && ex.status === 0) {
+        extracted = true;
+      }
+
+      // Fallback 1: Python-Bordmittel (`zipfile`), falls `unzip` auf minimalen Systemen fehlt
+      if (!extracted) {
+        const pyEx = spawnSync('python3', ['-m', 'zipfile', '-e', tempZip, absDistDir], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        if (!pyEx.error && pyEx.status === 0) {
+          extracted = true;
+        }
+      }
+
+      // Fallback 2: 100 % synchroner reiner Node.js-Entpacker ohne `extract-zip`
+      if (!extracted) {
+        extractZipPureNodeSync(tempZip, absDistDir);
       }
     }
 
     const platformRel = getElectronPlatformExecutable();
     fs.writeFileSync(path.join(electronDir, 'path.txt'), platformRel, 'utf8');
 
-    const fullBin = path.join(distDir, ...platformRel.split('/'));
+    const versionFile = path.join(absDistDir, 'version');
+    // Versionsdatei ergänzen, falls das Archiv wider Erwarten keine `version`-Datei mitbringt
+    if (!fs.existsSync(versionFile)) {
+      fs.writeFileSync(versionFile, `v${version}`, 'utf8');
+    }
+
+    const fullBin = path.join(absDistDir, ...platformRel.split('/'));
     // Auf Unix-Systemen sicherstellen, dass die entpackte Electron-Binary ausführbar ist
     if (process.platform !== 'win32' && fs.existsSync(fullBin)) {
       fs.chmodSync(fullBin, 0o755);
     }
+
+    // macOS-Stub-Binary im .app-Bundle ist nur ~60 KB groß; Windows/Linux-Binaries müssen >= 10 MB haben
+    const minBytes = process.platform === 'darwin' ? 1024 : 10 * 1024 * 1024;
+    // Abgeschnittene oder blockierte Binaries sofort erkennen, statt unbemerkt weiterzulaufen
+    if (!fs.existsSync(fullBin) || fs.statSync(fullBin).size < minBytes) {
+      throw new Error(
+        `Entpackte Electron-Binary fehlt oder ist unvollständig (${fullBin}). ` +
+          'Falls ein Virenscanner / Windows Defender aktiv ist, prüfe bitte ob electron.exe blockiert wurde.',
+      );
+    }
+
+    console.log(`[Kontakt-Import] Desktop-Runtime erfolgreich eingerichtet (${zipName}).`);
   } finally {
     // Temporäre ZIP-Datei stets aufräumen
     if (fs.existsSync(tempZip)) {
@@ -521,8 +689,10 @@ async function downloadElectronBinaryDirectly(electronDir) {
 }
 
 /**
- * Stellt sicher, dass das Electron-Desktop-Binary vorhanden und startbereit ist, und gibt dessen
- * absoluten Pfad zurück. Nutzt mehrstufige Fallbacks (`path.txt` -> `electron/install.js` -> Direkt-Download).
+ * Stellt sicher, dass die Electron-Desktop-Binary in der passenden Version und vollständigen Größe
+ * vorliegt, und gibt ihren absoluten Pfad zurück.
+ * Überspringt `electron/install.js` gezielt, weil dessen `extract-zip@2.0.1` unter Node.js 24.16+/26.x
+ * bei großen Dateien still mit Exit-Code 0 abbrechen kann.
  *
  * @param {string} installDir Installations-Wurzelverzeichnis.
  * @returns {Promise<string>} Absoluter Pfad zur ausführbaren Electron-Binary.
@@ -540,25 +710,44 @@ async function resolveElectronBinary(installDir) {
     throw new Error('Electron-Paket wurde nach npm install nicht gefunden.');
   }
 
-  const pathTxt = path.join(electronDir, 'path.txt');
-  const installScript = path.join(electronDir, 'install.js');
-  const platformRel = getElectronPlatformExecutable();
+  let expectedVersion = '';
+  // Erwartete Electron-Version lesen, um veraltete Teilinstallationen sauber zu erkennen
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(electronDir, 'package.json'), 'utf8'));
+    expectedVersion = String(pkg.version || '').replace(/^v/, '').trim();
+  } catch {
+    // Ohne lesbare Version greift zumindest die Existenz- und Mindestgrößenprüfung
+  }
 
-  // Hilfsfunktion: prüft zuerst `path.txt`, ansonsten den erwarteten Standardpfad unter `dist`
+  const pathTxt = path.join(electronDir, 'path.txt');
+  const platformRel = getElectronPlatformExecutable();
+  const minBytes = process.platform === 'darwin' ? 1024 : 10 * 1024 * 1024;
+
+  // Hilfsfunktion: prüft Version (`dist/version`), `path.txt`/Standardpfad und Mindestgröße der Binary
   const readBin = () => {
-    // Existierende `path.txt`-Referenz auf gültige Binary prüfen
-    if (fs.existsSync(pathTxt)) {
-      const rel = fs.readFileSync(pathTxt, 'utf8').trim();
-      // Relativen Pfad plattformneutral auflösen und Existenz prüfen
-      if (rel) {
-        const full = path.join(electronDir, 'dist', ...rel.split(/[\\/]/));
-        // Treffer nur zurückgeben, wenn die Binary tatsächlich vorhanden ist
-        if (fs.existsSync(full)) return full;
+    const distVersionPath = path.join(electronDir, 'dist', 'version');
+    // Falls eine `dist/version`-Datei existiert, muss sie zur erwarteten Electron-Version passen
+    if (expectedVersion && fs.existsSync(distVersionPath)) {
+      const installedVer = fs.readFileSync(distVersionPath, 'utf8').trim().replace(/^v/, '');
+      // Abweichende Version verwerfen, damit die passende Runtime frisch geladen wird
+      if (installedVer && installedVer !== expectedVersion) {
+        return null;
       }
     }
+
+    // Existierende `path.txt`-Referenz auf vollständige Binary prüfen
+    if (fs.existsSync(pathTxt)) {
+      const rel = fs.readFileSync(pathTxt, 'utf8').trim();
+      // Relativen Pfad plattformneutral auflösen, Existenz und Mindestgröße prüfen
+      if (rel) {
+        const full = path.join(electronDir, 'dist', ...rel.split(/[\\/]/));
+        if (fs.existsSync(full) && fs.statSync(full).size >= minBytes) return full;
+      }
+    }
+
     const defaultFull = path.join(electronDir, 'dist', ...platformRel.split('/'));
-    // Falls `dist` bereits entpackt wurde, `path.txt` konsistent nachpflegen
-    if (fs.existsSync(defaultFull)) {
+    // Falls `dist` bereits vollständig entpackt wurde, `path.txt` konsistent nachpflegen
+    if (fs.existsSync(defaultFull) && fs.statSync(defaultFull).size >= minBytes) {
       fs.writeFileSync(pathTxt, platformRel, 'utf8');
       return defaultFull;
     }
@@ -566,22 +755,7 @@ async function resolveElectronBinary(installDir) {
   };
 
   let binPath = readBin();
-  // Falls die Binary nach npm install noch fehlt, zuerst offizielles electron/install.js anstoßen
-  if (!binPath && fs.existsSync(installScript)) {
-    console.log('\n[Kontakt-Import] Lade Desktop-Runtime (Electron) herunter...');
-    // Fehlgeschlagener Standard-Installer soll nicht hart abbrechen, sondern den direkten Fallback auslösen
-    try {
-      runNodeOrThrow([installScript], electronDir);
-    } catch (err) {
-      console.warn(
-        '[Kontakt-Import] Hinweis: Standard-Electron-Installer fehlgeschlagen, starte direkten Fallback:',
-        err instanceof Error ? err.message : err,
-      );
-    }
-    binPath = readBin();
-  }
-
-  // Wenn das offizielle install.js gescheitert ist, direkt von GitHub Releases nachladen
+  // `electron/install.js` bewusst überspringen (extract-zip-Bug in Node 24/26) und direkt laden + verifizieren
   if (!binPath) {
     await downloadElectronBinaryDirectly(electronDir);
     binPath = readBin();
@@ -775,7 +949,7 @@ async function main() {
 
   const opts = parseArgs(process.argv.slice(2));
   const installDir = opts.installDir || getDefaultInstallDir();
-  let pkgVersion = '1.2.4';
+  let pkgVersion = '1.2.5';
   // Aktuelle App-Version für Banner und macOS-Info.plist aus package.json lesen
   try {
     const rawPkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'));
@@ -804,7 +978,10 @@ async function main() {
   copyProjectFiles(pkgRoot, installDir);
 
   console.log('[2/4] Installiere Abhängigkeiten (dies kann einen Moment dauern)...');
-  runNpmOrThrow(['install', '--no-audit', '--no-fund', '--include=optional'], installDir);
+  // Electron-Postinstall während npm install überspringen (extract-zip-Bug in Node 24/26); Schritt [3/4] lädt Electron sauber direkt
+  runNpmOrThrow(['install', '--no-audit', '--no-fund', '--include=optional'], installDir, {
+    ELECTRON_SKIP_BINARY_DOWNLOAD: '1',
+  });
 
   console.log('[3/4] Prüfe Desktop-Runtime & baue Anwendung...');
   const electronBin = await resolveElectronBinary(installDir);
@@ -833,8 +1010,28 @@ async function main() {
   console.log('\nFertig! Kontakt-Import ist einsatzbereit.\n');
 }
 
-// Unbehandelte Fehler im Hauptablauf sauber protokollieren und mit Exit-Code 1 beenden
-main().catch((err) => {
-  console.error('\nFehler bei der Installation:', err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+/**
+ * Prüft symlink-sicher (z. B. bei `npx` / npm-bin), ob dieses Modul direkt als CLI-Skript
+ * gestartet wurde oder lediglich zum Testen/Wiederverwenden importiert wird.
+ *
+ * @returns {boolean} `true` bei direktem Aufruf über Node.js, sonst `false`.
+ */
+function isDirectExecution() {
+  // Ohne CLI-Dateipfad (z. B. `node -e`) nicht automatisch ausführen
+  if (!process.argv[1]) return false;
+  // Symlinks auflösen; bei Fehlern auf normalen absoluten Pfadvergleich zurückfallen
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(__filename);
+  } catch {
+    return path.resolve(process.argv[1]) === __filename;
+  }
+}
+
+// Hauptablauf nur bei direktem Skriptstart ausführen (ermöglicht seiteneffektfreien Import in Tests)
+if (isDirectExecution()) {
+  // Unbehandelte Fehler im Hauptablauf sauber protokollieren und mit Exit-Code 1 beenden
+  main().catch((err) => {
+    console.error('\nFehler bei der Installation:', err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}

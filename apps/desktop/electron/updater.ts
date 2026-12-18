@@ -54,7 +54,7 @@ export interface UpdateStatusPayload {
 /**
  * Liest die aktuell installierte App-Version aus den lokalen `package.json`-Kandidaten.
  * Wichtig, weil im Entwicklungs- und Monorepo-Modus `app.getVersion()` oft nur die Electron-Version liefert.
- * @returns Installierte Versionszeichenkette (Fallback auf `app.getVersion()` bzw. `'1.2.4'`).
+ * @returns Installierte Versionszeichenkette (Fallback auf `app.getVersion()` bzw. `'1.2.5'`).
  */
 export function getInstalledVersion(): string {
   const candidates = [
@@ -74,7 +74,7 @@ export function getInstalledVersion(): string {
       // Nächsten Pfadkandidaten als Fallback testen, falls Lesen oder JSON-Parsing fehlschlägt
     }
   }
-  return app.getVersion() || '1.2.4';
+  return app.getVersion() || '1.2.5';
 }
 
 /**
