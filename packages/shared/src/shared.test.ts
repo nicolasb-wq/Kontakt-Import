@@ -1,3 +1,21 @@
+/**
+ * @file shared.test.ts
+ * @description Umfassende Unit- und Regressionstests für das Kernpaket `@kontakt-import/shared`.
+ *
+ * Zweck & Architektur:
+ * Diese Testdatei sichert sämtliche gemeinsam genutzten Kernfunktionen ab, auf denen sowohl
+ * die Electron-Desktop-App (`apps/desktop`) als auch das Express-Backend (`apps/backend`) aufbauen:
+ * - Normalisierung (`normalize.ts`): Namen, Telefonnummern, Kalender-/Excel-Geburtstage, E-Mail-Sicherheit
+ * - Encoding-Reparatur (`encoding.ts`): UTF-8-Mojibake, doppeltes NBSP, Windows-1252-Umlaute
+ * - Tabellen- & Abkürzungs-Erkennung (`tableInspector.ts`): Multi-Personen-Zeilen, strikte Blacklists
+ * - Kontaktparser (`parsers.ts`): CSV, Google-CSV, vCard 2.1/3.0/4.0, MECARD, LDIF, EML, XML, RTF, HTML, Heuristik
+ * - Duplikaterkennung, Smart-Merge & Exporter (`dedupe.ts`, `merge.ts`, `exporters.ts`)
+ *
+ * Wichtigkeit:
+ * Da alle Parser und Sicherheitsfilter hier deterministisch geprüft werden, verhindern diese Tests
+ * Datenverlust, Fehlzuordnungen (z. B. IBAN als Telefonnummer) und Injection-Lücken bei künftigen Änderungen.
+ */
+
 import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
 import {
@@ -16,6 +34,7 @@ import {
   inspectRawSheets,
   inspectTabularBuffer,
   isJunkContact,
+  isValidEmail,
   mergeContactWithOutlook,
   normalizeBirthday,
   normalizeContact,
@@ -27,14 +46,18 @@ import {
   parseUnstructuredTextHeuristic,
   parseVCardText,
   parseXmlContacts,
+  phoneComparisonKey,
   repairMojibake,
   splitFullName,
+  stripHtmlToText,
   stripRtfToText,
   suggestColumnMapping,
   toGraphContactPayload,
 } from './index.js';
 
+// Testgruppe für Basis-Normalisierung (Namen, Telefonnummern, Geburtstage, Junk-Erkennung)
 describe('normalize utilities', () => {
+  // Prüft die Aufteilung vollständiger Namen inkl. Titel und Komma-Schreibweise ("Nachname, Vorname Zweitname")
   it('splits full names with honorifics and comma format', () => {
     expect(splitFullName('Dr. Max Mustermann')).toEqual({
       title: 'Dr.',
@@ -49,6 +72,7 @@ describe('normalize utilities', () => {
     });
   });
 
+  // Prüft deutsche Telefon-Normalisierung (inkl. Standard-Ländervorwahl) sowie gängige Datumsformate
   it('normalizes German phone numbers with optional defaultCountryCode and birthdays', () => {
     expect(normalizePhone('0049 (170) / 1234567')).toBe('+49 170 1234567');
     expect(normalizePhone('0170 1234567', '+49')).toBe('+49 170 1234567');
@@ -56,6 +80,7 @@ describe('normalize utilities', () => {
     expect(normalizeBirthday('19900201')).toBe('1990-02-01');
   });
 
+  // Stellt sicher, dass unvollständige Datensätze ohne Kontaktdaten zuverlässig als "Junk" markiert werden
   it('detects junk contacts lacking reachable info or names', () => {
     const valid = normalizeContact(
       { firstName: 'Max', lastName: 'Mustermann', emails: [{ address: 'max@example.de' }] },
@@ -67,14 +92,16 @@ describe('normalize utilities', () => {
   });
 });
 
+// Testgruppe für Zeichensatz-Reparatur (`encoding.ts`) und automatische Tabellenerkennung (`tableInspector.ts`)
 describe('encoding repair & table inspector', () => {
+  // Prüft, dass fehlkodiertes UTF-8 (Mojibake) und echte Windows-1252-Bytepuffer korrekt repariert werden
   it('repairs UTF-8 mojibake and Windows-1252 umlaut buffers', () => {
     expect(repairMojibake('MÃ¼ller StraÃŸe 5')).toEqual({
       text: 'Müller Straße 5',
       repaired: true,
     });
 
-    // Windows-1252 bytes for "Müller;München" (0xFC = ü)
+    // Windows-1252-Bytes für "Müller;München" (0xFC entspricht 'ü')
     const bytes = new Uint8Array([
       0x4d, 0xfc, 0x6c, 0x6c, 0x65, 0x72, 0x3b, 0x4d, 0xfc, 0x6e, 0x63, 0x68, 0x65, 0x6e,
     ]);
@@ -84,6 +111,7 @@ describe('encoding repair & table inspector', () => {
     expect(decoded.text).toBe('Müller;München');
   });
 
+  // Prüft den Import einer CSV ohne Kopfzeile über reine Beispielwert-Heuristik (`hasHeaderRow = false`)
   it('inspects headerless CSV and infers columns automatically', () => {
     const csv = [
       'Anna Weber,anna@nordwind.de,+49 170 4455661,Nordwind GmbH',
@@ -108,7 +136,9 @@ describe('encoding repair & table inspector', () => {
   });
 });
 
+// Testgruppe für sämtliche Struktur- und Dokumenten-Parser sowie die Multi-Personen-Zuordnung
 describe('parsers (CSV, Google, vCard, MECARD QR, LDIF)', () => {
+  // Prüft die hybride Dateiklassifizierung (`structured` vs. `image` vs. `unstructured`)
   it('classifies files for hybrid processing', () => {
     expect(classifyFile('liste.xlsx')).toBe('structured');
     expect(classifyFile('kontakte.csv')).toBe('structured');
@@ -118,6 +148,7 @@ describe('parsers (CSV, Google, vCard, MECARD QR, LDIF)', () => {
     expect(classifyFile('liste.docx')).toBe('unstructured');
   });
 
+  // Prüft deutsches Semikolon-CSV und englische Google-Contacts-CSV-Kopfzeilen
   it('parses German semicolon CSV and Google Contacts CSV headers', () => {
     const csv = [
       'Vorname;Nachname;Firma;Position;E-Mail;Mobil;Straße;PLZ;Stadt;Geburtstag;Kategorien',
@@ -140,6 +171,7 @@ describe('parsers (CSV, Google, vCard, MECARD QR, LDIF)', () => {
     expect(gContacts[0].emails[0].address).toBe('lukas@alpen.at');
   });
 
+  // Prüft vCard-Import inkl. PHOTO-URI und den Export-Roundtrip über vCard 2.1, 3.0 und 4.0
   it('parses multi-vCard with PHOTO and round-trips across vCard 2.1, 3.0 and 4.0', () => {
     const vcf = [
       'BEGIN:VCARD',
@@ -163,6 +195,7 @@ describe('parsers (CSV, Google, vCard, MECARD QR, LDIF)', () => {
     expect(contactsToVCard(parsed, '4.0')).toContain('BDAY:19920820');
   });
 
+  // Prüft MECARD-QR-Daten und Thunderbird-LDIF-Import/-Export
   it('parses MECARD QR payloads and Thunderbird LDIF files', () => {
     const mecard = parseMeCardText(
       'MECARD:N:Klein,Sabine;ORG:MediaLab GmbH;TEL:+49170112233;EMAIL:sabine@medialab.de;URL:https://medialab.de;;',
@@ -188,6 +221,7 @@ describe('parsers (CSV, Google, vCard, MECARD QR, LDIF)', () => {
     expect(contactsToLdif(parsedLdif)).toContain('mail: karl@example.de');
   });
 
+  // Prüft die heuristische Erkennung klassischer deutscher E-Mail-Signaturen
   it('extracts email signature heuristically', () => {
     const sig = `
       Julia Becker
@@ -206,6 +240,7 @@ describe('parsers (CSV, Google, vCard, MECARD QR, LDIF)', () => {
     expect(contacts[0].company).toBe('Musterwerk GmbH');
   });
 
+  // Prüft rohe Tabellen (z. B. aus Access `.accdb`), RTF-, XML-, EML- und kompakte Einzeiler-Listen
   it('inspects raw sheets like ACCDB tables and parses RTF, XML, EML, and compact lists', () => {
     const accdbInspection = inspectRawSheets(
       'kunden.accdb',
@@ -270,6 +305,7 @@ describe('parsers (CSV, Google, vCard, MECARD QR, LDIF)', () => {
     ].join('\n');
     const listContacts = parseUnstructuredTextHeuristic(compactList, 'liste.txt');
     expect(listContacts).toHaveLength(3);
+    // Extrahiert die jeweils erste E-Mail-Adresse je erkanntem Kontakt für den Reihenfolgen-Vergleich
     expect(listContacts.map((c) => c.emails[0]?.address)).toEqual([
       'anna@alpha.de',
       'bernd@beta.de',
@@ -277,6 +313,8 @@ describe('parsers (CSV, Google, vCard, MECARD QR, LDIF)', () => {
     ]);
   });
 
+  // Prüft deutsche Abkürzungen (`Vname`, `Nname`, `geb`, `Beruf`, `Mob`, `Str`+`Hnr`, `Fa`, `KdNr`)
+  // sowie die automatische Aufspaltung nummerierter Personen-Spalten (Person 1 / Person 2) in eigene Kontakte
   it('maps German abbreviations and splits numbered multi-person rows (Vname 1/2, geb 1/2, Beruf 1/2) into separate contacts', () => {
     const rows = [
       [
@@ -371,7 +409,9 @@ describe('parsers (CSV, Google, vCard, MECARD QR, LDIF)', () => {
   });
 });
 
+// Testgruppe für Smart-Merge, Duplikaterkennung, Firmengruppierung, Exporter und strenge Filterung
 describe('smart-merge, deduplication, grouping, and exporters', () => {
+  // Prüft, dass Smart-Merge bestehende Outlook-Felder bewahrt und neue Infos/Kategorien/Notizen ergänzt
   it('merges incoming contact fields with existing Outlook contact without data loss', () => {
     const incoming = normalizeContact(
       {
@@ -413,9 +453,11 @@ describe('smart-merge, deduplication, grouping, and exporters', () => {
     expect(mergedPayload.personalNotes).toContain('Messekontakt 2026');
     expect(mergedPayload.categories).toEqual(['Bestand', 'VIP', 'Messe 2026']);
     expect(previousPayload.personalNotes).toBe('Bestandskundin seit 2024');
+    // Prüft über `.some`, ob das neu hinzugekommene Feld `jobTitle` korrekt als `add` protokolliert wurde
     expect(diffs.some((d) => d.field === 'jobTitle' && d.action === 'add')).toBe(true);
   });
 
+  // Prüft Datei-/Outlook-Duplikaterkennung sowie alle Exportformate (ZIP, Excel, Outlook-CSV, Google-CSV, HTML)
   it('detects duplicates and exports ZIP, Excel, Google CSV, and printable HTML', async () => {
     const csv = [
       'Vorname,Nachname,Firma,E-Mail,Mobil',
@@ -437,6 +479,7 @@ describe('smart-merge, deduplication, grouping, and exporters', () => {
     expect(result[2].duplicate?.source).toBe('outlook');
 
     const grouped = groupContactsByCompany(result);
+    // Extrahiert nur die Firmennamen aus den erzeugten Firmengruppen für den Vergleich
     expect(grouped.map((g) => g.company)).toEqual(['Alpha GmbH', 'Beta AG']);
 
     const graphPayload = toGraphContactPayload(result[2], ['Messe 2026']);
@@ -458,6 +501,7 @@ describe('smart-merge, deduplication, grouping, and exporters', () => {
     ]);
   });
 
+  // Prüft die strenge Blacklist gegen IBAN, BIC, SF-Nr, Verträge, Gebühren und unbekannte Abkürzungen
   it('ignores IBAN, dates, SF-Nr, and unknown abbreviations instead of mapping them to mobile/phone/name', () => {
     const inspection = inspectRawSheets(
       'makler.accdb',
@@ -507,7 +551,7 @@ describe('smart-merge, deduplication, grouping, and exporters', () => {
     expect(sheet.suggestedMapping[2]).toBe('birthday');
     expect(sheet.suggestedMapping[3]).toBe('mobile');
 
-    // Alle Nicht-Kontakt- und unbekannten Spalten MÜSSEN 'ignore' sein
+    // Durchläuft sämtliche Nicht-Kontakt- und unbekannten Spalten (Index 4–12): jede MUSS 'ignore' sein
     for (let col = 4; col <= 12; col++) {
       expect(sheet.suggestedMapping[col]).toBe('ignore');
     }
@@ -525,5 +569,299 @@ describe('smart-merge, deduplication, grouping, and exporters', () => {
     );
     expect(filtered[0].phones).toHaveLength(0);
     expect(filtered[1].phones).toHaveLength(2);
+  });
+});
+
+// Testgruppe für sämtliche QA-Regressionstests nach den beiden unabhängigen Prüf-Durchläufen
+describe('QA regression fixes across shared modules', () => {
+  // Prüft echte Kalender-Validierung (inkl. Schaltjahre), Excel-Seriennummern, US-/Kurzdaten und das Verwerfen ungültiger Daten
+  it('validates real calendar dates, Excel serials, US short dates, and rejects invalid dates', () => {
+    expect(normalizeBirthday('1988/04/15')).toBe('1988-04-15');
+    expect(normalizeBirthday('15.04.1988 14:30:00')).toBe('1988-04-15');
+    expect(normalizeBirthday('5/14/85')).toBe('1985-05-14');
+    expect(normalizeBirthday('14/05/85')).toBe('1985-05-14');
+    expect(normalizeBirthday(31181)).toBe('1985-05-14');
+    expect(normalizeBirthday('31181')).toBe('1985-05-14');
+    expect(normalizeBirthday('2024-02-29')).toBe('2024-02-29');
+
+    // Ungültige Kalendertage (z. B. 30. Februar, Nicht-Schaltjahr, 99.99.9999) müssen verworfen werden
+    expect(normalizeBirthday('1990-02-30')).toBeUndefined();
+    expect(normalizeBirthday('2023-02-29')).toBeUndefined();
+    expect(normalizeBirthday('99.99.9999')).toBeUndefined();
+  });
+
+  // Prüft Multi-Recipient-/Header-Injection-Schutz, `(0)`-Bereinigung bei Vorwahlen, Mehrfachtitel & kaputtes JSON
+  it('hardens email validation, phone (0) cleanup, multi-honorifics, and broken JSON contact normalization', () => {
+    expect(isValidEmail('max@firma.de')).toBe(true);
+    expect(isValidEmail('a@b.de, c@d.de')).toBe(false);
+    expect(isValidEmail('a@b.de; c@d.de')).toBe(false);
+    expect(isValidEmail('Max <a@b.de>')).toBe(false);
+    expect(isValidEmail('a@b.de\r\nBcc: evil@x.de')).toBe(false);
+
+    expect(normalizePhone('+49 (0) 30 123456-78')).toBe('+49 30 123456-78');
+    expect(phoneComparisonKey('+49 (0) 170 9876543')).toBe(
+      phoneComparisonKey('0170 9876543', '+49'),
+    );
+
+    expect(splitFullName('Herr Dr. Prof. Max Mustermann')).toEqual({
+      title: 'Herr Dr. Prof.',
+      firstName: 'Max',
+      lastName: 'Mustermann',
+    });
+
+    // Fehlerhafte Nicht-Array-/Nicht-String-Typen aus JSON/KI dürfen keinen TypeError werfen
+    const safe = normalizeContact(
+      {
+        firstName: 123 as unknown as string,
+        emails: 'anna@beispiel.de' as unknown as Contact['emails'],
+        phones: null as unknown as Contact['phones'],
+        addresses: [null] as unknown as Contact['addresses'],
+        categories: 'Messe 2026' as unknown as string[],
+      },
+      'kaputt.json',
+    );
+    expect(safe.firstName).toBe('123');
+    expect(safe.emails).toEqual([{ address: 'anna@beispiel.de', name: undefined }]);
+    expect(safe.phones).toEqual([]);
+    expect(safe.categories).toEqual(['Messe 2026']);
+  });
+
+  // Prüft die Reparatur doppelt kodierter geschützter Leerzeichen (NBSP `\u00c2\u00a0`)
+  it('repairs double-encoded NBSP bytes cleanly', () => {
+    expect(repairMojibake('Max\u00c2\u00a0Mustermann').text).toBe('Max Mustermann');
+    expect(repairMojibake('M\u00c3\u00bcller\u00c2\u00a0GmbH').text).toBe('Müller GmbH');
+  });
+
+  // Prüft vCard-QP-Dekodierung inkl. Soft-Linebreaks, escape-bewusstes Splitten sowie vCard-/LDIF-Injection-Schutz
+  it('parses vCard QP soft-linebreaks, escaped semicolons before splitting, and prevents vCard/LDIF injections', () => {
+    const vcf = [
+      'BEGIN:VCARD',
+      'VERSION:2.1',
+      'N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:M=C3=BCller\\;Jr.;J=C3=BCrgen;=',
+      ' ;;',
+      'FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:J=C3=BCrgen M=C3=BCller\\;Jr.',
+      'ORG:Muster\\;GmbH;Vertrieb',
+      'EMAIL:mailto:juergen@muster.de',
+      'TEL;TYPE=CELL:tel:+49 170 555666',
+      'END:VCARD',
+    ].join('\r\n');
+
+    const parsed = parseVCardText(vcf, 'qp.vcf');
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].firstName).toBe('Jürgen');
+    expect(parsed[0].lastName).toBe('Müller;Jr.');
+    expect(parsed[0].company).toBe('Muster;GmbH');
+    expect(parsed[0].department).toBe('Vertrieb');
+    expect(parsed[0].emails[0].address).toBe('juergen@muster.de');
+    expect(parsed[0].phones[0].number).toBe('+49 170 555666');
+
+    // vCard-Export muss CRLF-Injection in einzeiligen Feldern (BDAY/PHOTO) verhindern und 2.1 UTF-8 kennzeichnen
+    const injected = normalizeContact({
+      firstName: 'Max',
+      lastName: 'Müller',
+      company: 'Büro Nord',
+      birthday: '1990-05-12\r\nEMAIL:evil@attacker.de',
+      photoUrl: 'https://example.com/p.jpg\nNOTE:evil',
+      notes: 'Zeile 1\nZeile 2',
+    });
+    const out21 = contactsToVCard([injected], '2.1');
+    expect(out21).toContain('ORG;CHARSET=UTF-8:');
+    expect(out21).not.toContain('EMAIL:evil@attacker.de');
+    expect(out21).not.toContain('\nNOTE:evil');
+
+    // LDIF-Export muss Zeilenumbrüche blockieren und UTF-8 RFC-2849 Base64-kodieren
+    const ldifOut = contactsToLdif([injected]);
+    expect(ldifOut).toContain('cn:: ');
+    expect(ldifOut).not.toContain('\nbday:');
+    expect(ldifOut).not.toContain('\nEMAIL:evil@attacker.de');
+  });
+
+  // Prüft LDIF-Base64-Erkennung (`::` vor `.trim()`) sowie Multipart-EML ohne Verstümmelung von 7bit-URLs
+  it('decodes LDIF base64 with leading whitespace preserved (:: before trim) and handles multipart EML without corrupting URLs', () => {
+    // ' Jürgen' -> Base64 'IErDvHJnZW4=' (beginnt mit führendem Leerzeichen vor dem Namen)
+    const ldif = [
+      'dn: cn=test,mail=juergen@firma.de',
+      'cn::IErDvHJnZW4gTcO8bGxlcg==',
+      'givenName::IErDvHJnZW4=',
+      'sn: Müller',
+      'mail: juergen@firma.de',
+    ].join('\n');
+    const ldifContacts = parseLdifText(ldif, 'test.ldif');
+    expect(ldifContacts).toHaveLength(1);
+    expect(ldifContacts[0].firstName).toBe('Jürgen');
+
+    const eml = [
+      'From: Anna Weber <anna@nordwind.de>',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="BOUND42"',
+      '',
+      '--BOUND42',
+      'Content-Type: text/plain; charset="utf-8"',
+      'Content-Transfer-Encoding: 7bit',
+      '',
+      'Anna Weber',
+      'Nordwind GmbH',
+      'Web: https://nordwind.de/?ref=AB&code=CD',
+      'E-Mail: anna@nordwind.de',
+      'Tel: +49 40 882210',
+      '',
+      '--BOUND42',
+      'Content-Type: text/vcard; charset="utf-8"',
+      'Content-Transfer-Encoding: quoted-printable',
+      '',
+      'BEGIN:VCARD',
+      'VERSION:3.0',
+      'FN:Lukas B=C3=B6hm',
+      'N:B=C3=B6hm;Lukas;;;',
+      'EMAIL:lukas@nordwind.de',
+      'END:VCARD',
+      '--BOUND42--',
+    ].join('\r\n');
+
+    const emlContacts = parseEmlText(eml, 'mail.eml');
+    // Prüft über `.some`, ob sowohl der angehängte vCard-Kontakt als auch die Textsignatur erkannt wurden
+    expect(emlContacts.some((c) => c.lastName === 'Böhm')).toBe(true);
+    expect(emlContacts.some((c) => c.lastName === 'Weber')).toBe(true);
+    // 7bit-URL darf niemals fälschlich als Quoted-Printable '=AB' verstümmelt werden
+    const webEml = [
+      'From: Info <info@firma.de>',
+      'Content-Type: text/plain; charset="utf-8"',
+      'Content-Transfer-Encoding: 7bit',
+      '',
+      'Anna Weber',
+      'https://firma.de/kontakt?ref=AB&x=CD',
+      'anna@firma.de',
+    ].join('\r\n');
+    const parsedWebEml = parseEmlText(webEml, 'url.eml');
+    expect(parsedWebEml[0].website).toContain('ref=AB');
+  });
+
+  // Prüft RTF-Gruppen bei gerader Backslash-Anzahl, HTML-Tag-Stripping vor Entity-Dekodierung und wiederholte XML-Tags
+  it('strips RTF with even-backslash group termination and escaped braces, strips HTML tags before decoding entities, and preserves repeated XML tags', () => {
+    const rtf =
+      '{\\rtf1{\\fonttbl{\\f0 Arial;}{\\f1 \\\\}}Hello \\{Max\\} \\par max@firma.de}';
+    const plainRtf = stripRtfToText(rtf);
+    expect(plainRtf).toContain('Hello {Max}');
+    expect(plainRtf).toContain('max@firma.de');
+    expect(plainRtf).not.toContain('Arial');
+
+    const html =
+      '<p>Dr. Lisa M&uuml;ller &lt;lisa@firma.de&gt; &#x20AC; &amp; Partner</p>';
+    const plainHtml = stripHtmlToText(html);
+    expect(plainHtml).toContain('Dr. Lisa Müller <lisa@firma.de> € & Partner');
+
+    const xml = `<contacts><contact><firstName>Tim</firstName><lastName>Berg</lastName><email>tim@a.de</email><email>t.berg@b.de</email><phone>+49 30 111222</phone><phone>+49 170 333444</phone></contact></contacts>`;
+    const xmlContacts = parseXmlContacts(xml, 'kontakte.xml');
+    expect(xmlContacts).toHaveLength(1);
+    // Extrahiert alle gesammelten E-Mail-Adressen, damit wiederholte `<email>`-Tags nicht verloren gehen
+    expect(xmlContacts[0].emails.map((e) => e.address)).toEqual(['tim@a.de', 't.berg@b.de']);
+    expect(xmlContacts[0].phones).toHaveLength(2);
+  });
+
+  // Prüft, dass die Text-Heuristik Grußformeln, IBANs und zeilenübergreifende Zahlen nicht als Namen/Telefon liest
+  it('avoids heuristic false positives on greetings, IBANs, and cross-line phone matches', () => {
+    const text = [
+      'Viele Grüße',
+      'IBAN: DE89 3704 0044 0532 0130 00',
+      'Tel: +49 30 998877',
+      '123456',
+      'max@firma.de',
+    ].join('\n');
+
+    const contacts = parseUnstructuredTextHeuristic(text, 'sig.txt');
+    expect(contacts).toHaveLength(1);
+    expect(contacts[0].firstName).not.toBe('Viele');
+    // Extrahiert nur die normalisierten Rufnummern für den exakten Vergleich ohne IBAN-/PLZ-Beifang
+    expect(contacts[0].phones.map((p) => p.number)).toEqual(['+49 30 998877']);
+  });
+
+  // Prüft Wortgrenzen-Abgrenzungen in `tableInspector.ts` sowie Excel-Geburtstags-Roundtrip
+  it('correctly distinguishes Immobilien/Branche/Jobtitel/Abgeschlossen/Fax/Telefon 2 and non-phone text in tableInspector', () => {
+    const mapping = suggestColumnMapping(
+      [
+        'Immobilien',
+        'Branche',
+        'Jobtitel',
+        'Abgeschlossen',
+        'Fax',
+        'Telefon 2',
+        'Mobil',
+        'Vorname',
+      ],
+      [['Wohnung', 'IT', 'Leiter Vertrieb', 'Ja', '+49 30 1', '+49 30 2', '0170 111', 'Paul']],
+      true,
+    );
+
+    expect(mapping[0]).toBe('ignore'); // Immobilien != Mobil
+    expect(mapping[1]).toBe('ignore'); // Branche != Branch/Company
+    expect(mapping[2]).toBe('jobTitle'); // Jobtitel != Titel
+    expect(mapping[3]).toBe('ignore'); // Abgeschlossen != Notizen
+    expect(mapping[4]).toBe('businessPhone'); // Fax niemals auf mobile/homePhone umbiegen
+    expect(mapping[5]).toBe('homePhone'); // Telefon 2 weicht auf homePhone aus (statt mobile), da Mobil weiter rechts existiert
+    expect(mapping[5]).not.toBe('mobile');
+    expect(mapping[6]).toBe('mobile');
+    expect(mapping[7]).toBe('firstName');
+
+    // Prüft den Filter gegen Text-Codes wie "Vertrag Nr. 1234567" in manuell gemappten Telefonspalten
+    const built = buildContactsFromTable(
+      [
+        ['Vorname', 'Telefon'],
+        ['Paul', 'Vertrag Nr. 1234567'],
+        ['Paul', 'tel:+49 30 123456'],
+      ],
+      { 0: 'firstName', 1: 'businessPhone' },
+      true,
+      'test.csv',
+    );
+    expect(built[0].phones).toHaveLength(0);
+    expect(built[1].phones[0].number).toBe('+49 30 123456');
+
+    const roundtripXlsx = contactsToExcelBuffer([
+      normalizeContact({
+        firstName: 'Eva',
+        lastName: 'König',
+        birthday: '1985-05-14',
+      }),
+    ]);
+    const inspected = inspectTabularBuffer(roundtripXlsx, 'geb.xlsx');
+    const sheet = inspected.sheets[0];
+    // Sucht über `.find` die Spalte, der `suggestColumnMapping` automatisch das Feld `birthday` zugewiesen hat
+    const bdayCol = Object.entries(sheet.suggestedMapping).find(
+      ([, field]) => field === 'birthday',
+    )?.[0];
+    expect(bdayCol).toBeDefined();
+    const rebuilt = buildContactsFromTable(
+      sheet.rows,
+      sheet.suggestedMapping,
+      true,
+      'geb.xlsx',
+    );
+    expect(rebuilt[0].birthday).toBe('1985-05-14');
+  });
+
+  // Prüft, dass Smart-Merge Privat- (`homeAddress`) und Geschäftsadressen (`businessAddress`) sauber trennt
+  it('routes home vs business addresses separately during Outlook smart merge', () => {
+    const incoming = normalizeContact({
+      firstName: 'Clara',
+      lastName: 'Schulz',
+      emails: [{ address: 'clara@schulz.de', type: 'business' }],
+      addresses: [
+        { type: 'home', street: 'Privatweg 3', postalCode: '10115', city: 'Berlin' },
+        { type: 'business', street: 'Firmenallee 9', postalCode: '20095', city: 'Hamburg' },
+      ],
+    });
+
+    const { mergedPayload, previousPayload } = mergeContactWithOutlook(incoming, {
+      id: 'outlook-99',
+      displayName: 'Clara Schulz',
+      givenName: 'Clara',
+      surname: 'Schulz',
+      emailAddresses: [{ address: 'clara@schulz.de' }],
+      otherAddress: { street: 'Altweg 1', city: 'Köln' },
+    });
+
+    expect((mergedPayload.homeAddress as { street?: string })?.street).toBe('Privatweg 3');
+    expect((mergedPayload.businessAddress as { street?: string })?.street).toBe('Firmenallee 9');
+    expect((previousPayload.otherAddress as { street?: string })?.street).toBe('Altweg 1');
   });
 });

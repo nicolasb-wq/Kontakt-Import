@@ -1,7 +1,11 @@
 {
   "name": "kontakt-import",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "private": true,
+  "allowScripts": {
+    "electron": true,
+    "esbuild": true
+  },
   "bin": {
     "kontakt-import": "./bin/install.mjs"
   },

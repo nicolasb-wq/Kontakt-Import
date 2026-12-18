@@ -1,14 +1,32 @@
+/**
+ * @file i18n.ts
+ * @description Zentrale zweisprachige Übersetzungsdatei (Deutsch & Englisch) für die gesamte Desktop-UI.
+ * Stellt über `as const` streng typisierte Textschlüssel und Platzhalter-Muster (`{count}`, `{version}`,
+ * `{email}` usw.) für alle UI-Komponenten (`Header.tsx`, `UploadStep.tsx`, `ColumnMappingModal.tsx`,
+ * `ReviewStep.tsx`, `MergeDiffModal.tsx`, `ContactDrawer.tsx`, `SaveStep.tsx`, `HistoryModal.tsx`,
+ * `OutlookConnectModal.tsx`) bereit. Hängt direkt mit dem `language`-State in `App.tsx` zusammen.
+ */
+
+/** Unterstützte Oberflächensprachen der Anwendung (`de` = Deutsch, `en` = Englisch). */
 export type Language = 'de' | 'en';
 
+/**
+ * Vollständiger zweisprachiger Sprachkatalog (`de` und `en`) für alle React-Komponenten.
+ * Dank `as const` prüft TypeScript bei jedem Zugriff auf `translations[language]`,
+ * dass deutsche und englische Zweige exakt identische Schlüsselstrukturen besitzen.
+ */
 export const translations = {
+  /** Deutsche Sprachressourcen (Standardsprache beim Programmstart in `App.tsx`). */
   de: {
     appName: 'Kontakt-Import',
     subtitle: 'Beliebige Dateien in einem Klick in Outlook speichern',
+    /** Beschriftungen der 3 Hauptschritte in der Navigationsleiste (`Header.tsx`). */
     steps: {
       upload: '1. Hochladen',
       review: '2. Sortieren & Prüfen',
       save: '3. In Outlook speichern',
     },
+    /** Texte der globalen Kopfzeile (`Header.tsx`): Verbindungsstatus, Verlauf, Auto-Updater und Umschalter. */
     header: {
       connectedAs: 'Verbunden:',
       demoMode: 'Demo-Modus',
@@ -17,14 +35,16 @@ export const translations = {
       loginButton: 'Mit Outlook anmelden',
       disconnect: 'Trennen',
       historyButton: 'Verlauf & Backup',
-      updateAvailable: 'Update verfügbar',
-      updateReady: 'Update v{version} installieren',
       checkUpdates: 'Updates prüfen',
       checkingUpdates: 'Prüfe...',
       upToDate: 'Aktuell',
+      updateDownloading: 'Lade Update…',
       updateInstallNow: 'Update v{version} installieren',
       updatingNow: 'Aktualisiere...',
+      toggleLanguageTitle: 'Sprache wechseln / Switch language',
+      toggleThemeTitle: 'Hell- / Dunkelmodus wechseln',
     },
+    /** Texte für Schritt 1 (`UploadStep.tsx`): Drag & Drop, Warteschlange, Ordnerwahl, Passwort & Einfügefeld. */
     upload: {
       title: 'Dateien, Datenbanken, Ordner oder Text einfügen',
       description:
@@ -43,15 +63,8 @@ export const translations = {
       addMoreToQueue: '+ Weitere hinzufügen',
       startScan: 'Start · Scan starten',
       stopScan: 'Stop · Abbrechen',
-      stopping: 'Stoppe...',
       scanProgress: 'Scanne Datei {current} von {total}: {file}',
-      scanAborted: 'Vorgang gestoppt',
       accdbPasswordPlaceholder: 'Optional: Access-Passwort',
-      mailboxTitle: 'Oder direkt Signaturen aus deinem Outlook-Postfach auslesen',
-      mailboxDesc:
-        'Durchsucht deine letzten empfangenen Outlook-E-Mails automatisch nach E-Mail-Signaturen und schlägt neue Kontakte vor.',
-      mailboxButton: 'Outlook-Postfach scannen',
-      mailboxScanning: 'Scanne Postfach...',
       pasteTitle: 'Oder Text direkt einfügen (z. B. E-Mail-Signaturen)',
       pastePlaceholder:
         'Beispiel:\nMax Mustermann\nVertriebsleiter | Musterfirma GmbH\nTel: +49 30 123456 | Mobil: 0170 9876543\nmax.mustermann@musterfirma.de',
@@ -59,9 +72,9 @@ export const translations = {
       loadDemoButton: 'Beispieldaten laden',
       processing: 'Dateien werden analysiert & bereinigt...',
       continueButton: 'Weiter zu Sortieren & Prüfen',
-      loadedFiles: 'Verarbeitete Quellen',
       contactsFound: 'Kontakte erkannt',
     },
+    /** Texte für den interaktiven Spalten-Mapping- und Tabellen-Editor-Dialog (`ColumnMappingModal.tsx`). */
     mapping: {
       title: 'Spalten zuordnen & bearbeiten',
       subtitle:
@@ -85,9 +98,15 @@ export const translations = {
       presetDeleteBtn: 'Löschen',
       colSource: 'Spalte / Beispielwerte',
       colTarget: 'Outlook-Zielfeld',
+      columnFallback: 'Spalte {index}',
+      personLabel: 'Person {index}',
+      sharedFieldLabel: 'Gemeinsam',
+      multiPersonBanner:
+        '{count} Personen pro Zeile erkannt ({list}) — jede Zeile wird automatisch in separate Outlook-Kontakte aufgeteilt (gemeinsame Felder wie Adresse/Firma werden für beide übernommen).',
       previewCount: '{count} Datensätze werden übernommen',
       cancel: 'Überspringen',
       confirm: 'Kontakte übernehmen',
+      /** Anzeigenamen aller auswählbaren Outlook-Kontaktfelder im Mapping-Dropdown. */
       fields: {
         ignore: '— Ignorieren —',
         title: 'Titel / Anrede',
@@ -115,6 +134,7 @@ export const translations = {
         photoUrl: 'Profilfoto-URL',
       },
     },
+    /** Texte für Schritt 2 (`ReviewStep.tsx`): Statistiken, Filter, Sortierung, Massenaktionen & Status-Badges. */
     review: {
       title: 'Kontakte prüfen, sortieren & bereinigen',
       statsTotal: 'Gesamt',
@@ -163,6 +183,7 @@ export const translations = {
       delete: 'Entfernen',
       empty: 'Noch keine Kontakte vorhanden.',
     },
+    /** Texte für den Feld-für-Feld-Vergleichsdialog vor dem Zusammenführen (`MergeDiffModal.tsx`). */
     mergeModal: {
       title: 'Smart-Merge Vorschau (Feld für Feld)',
       subtitle: 'Bestehende Outlook-Daten bleiben erhalten – fehlende oder neue Angaben werden intelligent ergänzt.',
@@ -174,6 +195,7 @@ export const translations = {
       badgeKeep: 'Beibehalten',
       close: 'Schließen',
     },
+    /** Texte für die seitliche Einzelkontakt-Bearbeitung (`ContactDrawer.tsx`). */
     drawer: {
       title: 'Kontakt bearbeiten',
       save: 'Übernehmen',
@@ -210,13 +232,13 @@ export const translations = {
       categories: 'Kategorien (kommagetrennt)',
       notes: 'Notizen',
     },
+    /** Texte für Schritt 3 (`SaveStep.tsx`): Outlook-Sync, Zielordner, Undo, SMTP-Versand & lokale Exporte. */
     save: {
       title: 'Alle Kontakte in einem Klick speichern',
       primaryTitle: 'Direkt in Outlook speichern (Empfohlen)',
       primaryDesc:
         'Verbinde einmalig dein Microsoft-Konto oder dein lokales Windows Outlook. Alle ausgewählten Kontakte werden per Smart-Merge und automatischem Backup direkt übertragen – ohne Import-Assistent.',
       openConnectModal: 'Mit Outlook anmelden',
-      loginMicrosoft: 'Mit Microsoft-Konto anmelden',
       loginLocalOutlook: 'Lokales Windows Outlook verbinden',
       loginDemo: 'Im Demo-Modus testen (ohne Microsoft-Login)',
       folderLabel: 'Zielordner in Outlook',
@@ -225,7 +247,6 @@ export const translations = {
       newFolderCreate: 'Anlegen',
       categoriesLabel: 'Kategorien / Tags für alle Kontakte (optional)',
       categoriesPlaceholder: 'z. B. Messe 2026, Kunden',
-      saveAllButton: 'Alle ausgewählten Kontakte jetzt in Outlook speichern',
       startSync: 'Start · In Outlook speichern',
       stopSync: 'Stop · Abbrechen',
       saving: 'Speichere Kontakte in Outlook...',
@@ -238,7 +259,7 @@ export const translations = {
       undoButton: '1-Klick-Rückgängig (Undo)',
       undoing: 'Mache rückgängig...',
       undoneBadge: 'Änderungen wurden in Outlook rückgängig gemacht',
-      downloadBackupVcf: 'Sync-Backup (.vcf) laden',
+      undoPartialError: 'Rückgängig teilweise fehlgeschlagen: {errors}',
       fallbackTitle: 'Fallback & Erweiterte Exporte: E-Mail oder lokal speichern',
       fallbackDesc:
         'Ohne Microsoft-Anmeldung oder zur Weitergabe: Sammel-vCard per E-Mail senden oder im gewünschten Format lokal exportieren.',
@@ -266,6 +287,7 @@ export const translations = {
       sendDirectNow: 'Alle Kontakte jetzt per E-Mail an {email} senden',
       switchToOutlookDirect: 'Oder direkt mit Outlook-Ordner verbinden',
     },
+    /** Texte für den Verlaufs-, Vollbackup- und 1-Klick-Undo-Dialog (`HistoryModal.tsx`). */
     history: {
       title: 'Import-Verlauf & Outlook-Backup',
       outlookBackupTitle: 'Komplettes Outlook-Adressbuch sichern',
@@ -279,9 +301,14 @@ export const translations = {
       emptyHistory: 'Noch keine Übertragungen protokolliert.',
       undoAction: 'Rückgängig machen',
       undoneLabel: 'Rückgängig gemacht',
+      undoSummary: '{label}: {deleted} gelöscht, {restored} wiederhergestellt.',
+      undoSessionMismatch:
+        'Bitte melde dich zuerst mit demselben Konto-Modus ({mode}) an, um diesen Import rückgängig zu machen.',
+      undoErrorSummary: 'Rückgängig nicht vollständig abgeschlossen ({count} Fehler): {errors}',
       downloadBackup: 'Backup (.vcf)',
       close: 'Schließen',
     },
+    /** Texte für den Anmelde-Dialog (`OutlookConnectModal.tsx`): E-Mail/SMTP, Microsoft OAuth, lokales Outlook & Demo. */
     connectModal: {
       title: 'Anmelden',
       subtitle:
@@ -290,11 +317,13 @@ export const translations = {
       emailSectionDesc:
         'Funktioniert mit Outlook, GMX, Web.de, T-Online, Gmail, IONOS, Strato u. v. m. Zugangsdaten bleiben nur temporär im Arbeitsspeicher.',
       emailLabel: 'E-Mail-Adresse',
+      emailPlaceholder: 'name@beispiel.de',
       passwordLabel: 'Passwort / App-Passwort',
       emailLoginBtn: 'Mit E-Mail anmelden',
       emailConnecting: 'Prüfe Anmeldung...',
       smtpShow: 'SMTP-Server manuell angeben',
       smtpHide: 'SMTP-Server ausblenden',
+      smtpHostPlaceholder: 'Optional: SMTP-Host (z. B. smtp.firma.de)',
       orDivider: 'oder',
       buttonSectionTitle: '2. Direkt per Button anmelden',
       msLoginBtn: 'Mit Microsoft / Outlook anmelden',
@@ -317,14 +346,17 @@ export const translations = {
       close: 'Schließen',
     },
   },
+  /** Englische Sprachressourcen (spiegelbildliche Struktur zum deutschen Zweig `de`). */
   en: {
     appName: 'Kontakt-Import',
     subtitle: 'Save contacts from any file into Outlook in one click',
+    /** Beschriftungen der 3 Hauptschritte in Englisch (`Header.tsx`). */
     steps: {
       upload: '1. Upload',
       review: '2. Review & Organize',
       save: '3. Save to Outlook',
     },
+    /** Englische Texte der globalen Kopfzeile (`Header.tsx`). */
     header: {
       connectedAs: 'Connected:',
       demoMode: 'Demo Mode',
@@ -333,14 +365,16 @@ export const translations = {
       loginButton: 'Sign in to Outlook',
       disconnect: 'Disconnect',
       historyButton: 'History & Backup',
-      updateAvailable: 'Update available',
-      updateReady: 'Install update v{version}',
       checkUpdates: 'Check updates',
       checkingUpdates: 'Checking...',
       upToDate: 'Up to date',
+      updateDownloading: 'Downloading update…',
       updateInstallNow: 'Install update v{version}',
       updatingNow: 'Updating...',
+      toggleLanguageTitle: 'Sprache wechseln / Switch language',
+      toggleThemeTitle: 'Toggle light / dark theme',
     },
+    /** Englische Texte für Schritt 1 (`UploadStep.tsx`). */
     upload: {
       title: 'Drop files, databases, folders, or paste text',
       description:
@@ -359,15 +393,8 @@ export const translations = {
       addMoreToQueue: '+ Add more files',
       startScan: 'Start · Scan files',
       stopScan: 'Stop · Cancel',
-      stopping: 'Stopping...',
       scanProgress: 'Scanning file {current} of {total}: {file}',
-      scanAborted: 'Process stopped',
       accdbPasswordPlaceholder: 'Optional: Access password',
-      mailboxTitle: 'Or scan email signatures directly from your Outlook inbox',
-      mailboxDesc:
-        'Scans recent incoming Outlook emails for signature blocks and proposes ready-to-save contacts.',
-      mailboxButton: 'Scan Outlook inbox',
-      mailboxScanning: 'Scanning inbox...',
       pasteTitle: 'Or paste raw text directly (e.g. email signatures)',
       pastePlaceholder:
         'Example:\nJane Doe\nHead of Sales | Acme Corp\nPhone: +49 30 123456 | Mobile: +49 170 9876543\njane.doe@acme.com',
@@ -375,9 +402,9 @@ export const translations = {
       loadDemoButton: 'Load sample data',
       processing: 'Analyzing & cleaning files...',
       continueButton: 'Continue to Review & Organize',
-      loadedFiles: 'Processed sources',
       contactsFound: 'contacts detected',
     },
+    /** Englische Texte für das Spalten-Mapping- und Tabellen-Editor-Modal (`ColumnMappingModal.tsx`). */
     mapping: {
       title: 'Map columns & edit data',
       subtitle:
@@ -401,9 +428,15 @@ export const translations = {
       presetDeleteBtn: 'Delete',
       colSource: 'Column / sample values',
       colTarget: 'Outlook target field',
+      columnFallback: 'Column {index}',
+      personLabel: 'Person {index}',
+      sharedFieldLabel: 'Shared',
+      multiPersonBanner:
+        '{count} people per row detected ({list}) — each row will automatically split into separate Outlook contacts sharing common fields.',
       previewCount: '{count} records will be imported',
       cancel: 'Skip file',
       confirm: 'Import contacts',
+      /** Englische Anzeigenamen aller unterstützten Outlook-Zielfelder. */
       fields: {
         ignore: '— Ignore —',
         title: 'Title / Salutation',
@@ -431,6 +464,7 @@ export const translations = {
         photoUrl: 'Photo URL',
       },
     },
+    /** Englische Texte für Schritt 2 (`ReviewStep.tsx`). */
     review: {
       title: 'Review, organize & clean contacts',
       statsTotal: 'Total',
@@ -479,6 +513,7 @@ export const translations = {
       delete: 'Remove',
       empty: 'No contacts loaded yet.',
     },
+    /** Englische Texte für den Smart-Merge-Vergleichsdialog (`MergeDiffModal.tsx`). */
     mergeModal: {
       title: 'Smart-Merge Preview (Field by Field)',
       subtitle: 'Existing Outlook details are preserved — missing or new values are merged safely.',
@@ -490,6 +525,7 @@ export const translations = {
       badgeKeep: 'Kept',
       close: 'Close',
     },
+    /** Englische Texte für die Einzelkontakt-Bearbeitung (`ContactDrawer.tsx`). */
     drawer: {
       title: 'Edit Contact',
       save: 'Save changes',
@@ -526,13 +562,13 @@ export const translations = {
       categories: 'Categories (comma-separated)',
       notes: 'Notes',
     },
+    /** Englische Texte für Schritt 3 (`SaveStep.tsx`). */
     save: {
       title: 'Save all contacts in one click',
       primaryTitle: 'Save directly to Outlook (Recommended)',
       primaryDesc:
         'Connect once via Microsoft Account or your local Windows Outlook. All selected contacts are written straight to Outlook with smart-merge and automatic backup — no import wizard.',
       openConnectModal: 'Sign in to Outlook',
-      loginMicrosoft: 'Sign in with Microsoft',
       loginLocalOutlook: 'Connect local Windows Outlook',
       loginDemo: 'Try in Demo Mode (no Microsoft login)',
       folderLabel: 'Target Outlook folder',
@@ -541,7 +577,6 @@ export const translations = {
       newFolderCreate: 'Create',
       categoriesLabel: 'Categories / Tags for all contacts (optional)',
       categoriesPlaceholder: 'e.g. Trade Show 2026, Clients',
-      saveAllButton: 'Save all selected contacts to Outlook now',
       startSync: 'Start · Save to Outlook',
       stopSync: 'Stop · Cancel',
       saving: 'Saving contacts to Outlook...',
@@ -554,7 +589,7 @@ export const translations = {
       undoButton: '1-Click Undo',
       undoing: 'Undoing changes...',
       undoneBadge: 'Changes have been reverted in Outlook',
-      downloadBackupVcf: 'Download sync backup (.vcf)',
+      undoPartialError: 'Undo partially failed: {errors}',
       fallbackTitle: 'Fallback & Advanced Exports: Email or Save Locally',
       fallbackDesc:
         'Without signing into Microsoft, email yourself a multi-vCard (.vcf) or export in your preferred format.',
@@ -582,6 +617,7 @@ export const translations = {
       sendDirectNow: 'Email all contacts to {email} now',
       switchToOutlookDirect: 'Or connect directly to Outlook folders',
     },
+    /** Englische Texte für den Verlaufs-, Backup- und Undo-Dialog (`HistoryModal.tsx`). */
     history: {
       title: 'Import History & Outlook Backup',
       outlookBackupTitle: 'Full Outlook Address Book Backup',
@@ -595,9 +631,14 @@ export const translations = {
       emptyHistory: 'No sync runs recorded yet.',
       undoAction: 'Undo sync',
       undoneLabel: 'Reverted',
+      undoSummary: '{label}: {deleted} deleted, {restored} restored.',
+      undoSessionMismatch:
+        'Please sign in with the matching account mode ({mode}) first to undo this import.',
+      undoErrorSummary: 'Undo did not complete cleanly ({count} errors): {errors}',
       downloadBackup: 'Backup (.vcf)',
       close: 'Close',
     },
+    /** Englische Texte für den Anmelde-Dialog (`OutlookConnectModal.tsx`). */
     connectModal: {
       title: 'Sign in',
       subtitle:
@@ -606,11 +647,13 @@ export const translations = {
       emailSectionDesc:
         'Works with Outlook, GMX, Web.de, T-Online, Gmail, IONOS, Strato, and more. Credentials stay in memory only.',
       emailLabel: 'Email address',
+      emailPlaceholder: 'name@example.com',
       passwordLabel: 'Password / App password',
       emailLoginBtn: 'Sign in with Email',
       emailConnecting: 'Verifying login...',
       smtpShow: 'Specify SMTP server manually',
       smtpHide: 'Hide SMTP settings',
+      smtpHostPlaceholder: 'Optional: SMTP host (e.g. smtp.company.com)',
       orDivider: 'or',
       buttonSectionTitle: '2. Sign in with one click',
       msLoginBtn: 'Sign in with Microsoft / Outlook',

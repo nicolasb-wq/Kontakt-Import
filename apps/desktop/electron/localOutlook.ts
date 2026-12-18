@@ -1,3 +1,23 @@
+/**
+ * @file localOutlook.ts
+ * @description Windows-COM-Direktverbindung zu lokal installiertem klassischem Outlook Desktop
+ * über eine temporär ausgeführte PowerShell-Brücke.
+ *
+ * Aufgabe & Wichtigkeit:
+ * - Ermöglicht Windows-Anwendern das direkte Auslesen, Abgleichen, Anlegen, Aktualisieren und
+ *   Rückgängigmachen von Kontakten im lokalen klassischen Outlook Desktop ohne Azure-App-Registrierung.
+ * - Vermeidet fragile native Node-C++-COM-Addons (`winax`) und bleibt durch JSON-Übergabe
+ *   mit UTF-8-BOM zu Windows PowerShell 5.1 voll kompatibel.
+ * - Isoliert Fehler pro einzelnem Kontakt und unterstützt exaktes 1-Klick-Undo inklusive
+ *   gezieltem Leeren zuvor leerer Felder über das `Has-Prop`-Muster.
+ *
+ * Modul-Zusammenhänge:
+ * - Aufgerufen von den `outlook:local-*`-IPC-Handlern in `main.ts`.
+ * - Weitergeleitet über `preload.ts` an `graphClient.ts`, `OutlookConnectModal.tsx`,
+ *   `SaveStep.tsx` und `HistoryModal.tsx`.
+ * - Verwendet die gemeinsamen Kontakt- und Ordnertypen aus `@kontakt-import/shared`.
+ */
+
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -7,31 +27,52 @@ import type { OutlookExistingContact, OutlookFolder } from '@kontakt-import/shar
 
 const execFileAsync = promisify(execFile);
 
+/** Ergebnis der Verbindungsprüfung mit lokalem Outlook Desktop (`outlook:local-connect`). */
 export interface LocalOutlookConnectResult {
+  /** Anzeigename des aktuell angemeldeten Outlook-Profils/Nutzers. */
   userName: string;
+  /** Primäre SMTP-Adresse des Standardkontos (falls ermittelbar). */
   userEmail: string;
 }
 
+/** Einzelner Synchronisationsauftrag für den lokalen Outlook-Sync (`outlook:local-sync`). */
 export interface LocalSyncRequestItem {
+  /** Gewünschte Operation: Neuanlage oder Aktualisierung eines bestehenden Kontakts. */
   action: 'create' | 'update';
+  /** Outlook-`EntryID` des Zielkontakts (erforderlich bei `action === 'update'`). */
   targetEntryId?: string;
+  /** Aufbereitetes Kontakt-Payload im Graph-kompatiblen Feldschema aus `graphClient.ts`. */
   payload: Record<string, unknown>;
 }
 
+/** Ergebnis eines einzelnen synchronisierten Kontakts inklusive vergebener Outlook-`EntryID`. */
 export interface LocalSyncResultItem {
+  /** Nullbasierter Index des zugehörigen Auftrags in `LocalSyncRequestItem[]`. */
   index: number;
+  /** `true`, falls Speichern im lokalen Outlook erfolgreich war. */
   ok: boolean;
+  /** Zugewiesene oder beibehaltene Outlook-`EntryID` für Verlaufs- und Undo-Snapshots. */
   entryId?: string;
+  /** Fehlermeldung bei fehlgeschlagener Einzelübertragung. */
   error?: string;
 }
 
+/** Gesamtergebnis einer lokalen Outlook-Undo-Operation (`outlook:local-undo`). */
 export interface LocalUndoResult {
+  /** Anzahl der erfolgreich gelöschten neu angelegten Kontakte. */
   deleted: number;
+  /** Anzahl der erfolgreich auf ihren Ausgangszustand zurückgesetzten Kontakte. */
   restored: number;
+  /** Liste einzelner Teilfehler (z. B. falls ein Kontakt inzwischen manuell gelöscht wurde). */
   errors: string[];
 }
 
+/**
+ * Stellt sicher, dass die lokale Outlook-COM-Brücke nur unter Windows gestartet wird.
+ * Auf macOS und Linux existiert kein Outlook-COM-Objektmodell und keine `powershell.exe`.
+ */
 function assertWindows(): void {
+  // Plattformprüfung vor dem Spawnen von powershell.exe
   if (process.platform !== 'win32') {
     throw new Error(
       'Lokale Outlook-COM-Direktverbindung wird nur unter Windows mit klassischem Outlook Desktop unterstützt. Auf macOS/Linux bitte "Mit Microsoft-Konto anmelden" nutzen.',
@@ -39,16 +80,25 @@ function assertWindows(): void {
   }
 }
 
+/**
+ * Eingebettetes PowerShell-COM-Skript zur Kommunikation mit klassischem Outlook Desktop (`Outlook.Application`).
+ * Wird von `runOutlookBridge` mit UTF-8-BOM in ein isoliertes Temp-Verzeichnis geschrieben und
+ * parametrisiert über `-InputPath` (JSON-Auftrag) aufgerufen.
+ * Unterstützte Aktionen in `$req.action`: `connect`, `listFolders`, `createFolder`, `listContacts`, `sync`, `undo`.
+ */
 const POWERSHELL_SCRIPT = `
 param([Parameter(Mandatory=$true)][string]$InputPath)
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
+# Verbindet sich mit einer laufenden Outlook-Instanz oder startet klassisches Outlook neu.
 function Get-OutlookApp {
+  # Zuerst laufende Outlook-Instanz aus der ROT abrufen, um unnoetige Doppelstarts zu vermeiden
   try {
     return [Runtime.InteropServices.Marshal]::GetActiveObject("Outlook.Application")
   } catch {
+    # Falls Outlook noch nicht laeuft, neue COM-Instanz erzeugen; bei "Outlook (new)" klaeren
     try {
       return New-Object -ComObject Outlook.Application
     } catch {
@@ -57,20 +107,25 @@ function Get-OutlookApp {
   }
 }
 
+# Wandelt ein Outlook-ContactItem-COM-Objekt in ein standardisiertes JSON-Objekt (OutlookExistingContact) um.
 function Convert-OutlookContactToObj($item) {
+  # Bis zu drei E-Mail-Adressen aus den Outlook-COM-Slots einsammeln
   $emails = @()
   if ($item.Email1Address) { $emails += @{ address = [string]$item.Email1Address; name = [string]$item.Email1DisplayName } }
   if ($item.Email2Address) { $emails += @{ address = [string]$item.Email2Address; name = [string]$item.Email2DisplayName } }
   if ($item.Email3Address) { $emails += @{ address = [string]$item.Email3Address; name = [string]$item.Email3DisplayName } }
 
+  # Geschaeftliche Rufnummern (Slot 1 und 2) in Array zusammenfassen
   $businessPhones = @()
   if ($item.BusinessTelephoneNumber) { $businessPhones += [string]$item.BusinessTelephoneNumber }
   if ($item.Business2TelephoneNumber) { $businessPhones += [string]$item.Business2TelephoneNumber }
 
+  # Private Rufnummern (Slot 1 und 2) in Array zusammenfassen
   $homePhones = @()
   if ($item.HomeTelephoneNumber) { $homePhones += [string]$item.HomeTelephoneNumber }
   if ($item.Home2TelephoneNumber) { $homePhones += [string]$item.Home2TelephoneNumber }
 
+  # Geburtstag auslesen und Outlook-Leerdatum-Sentinel (z. B. 4501-01-01 oder 1601) herausfiltern
   $bday = $null
   try {
     if ($item.Birthday -and $item.Birthday.Year -gt 1601 -and $item.Birthday.Year -lt 4500) {
@@ -78,11 +133,13 @@ function Convert-OutlookContactToObj($item) {
     }
   } catch {}
 
+  # Komma-/Semikolon-getrennte Kategorien in bereinigtes String-Array aufsplitten
   $cats = @()
   if ($item.Categories) {
     $cats = @([string]$item.Categories -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
   }
 
+  # Geschaeftsadresse nur anlegen, wenn mindestens ein Adressbestandteil befuellt ist
   $bizAddr = $null
   if ($item.BusinessAddressStreet -or $item.BusinessAddressCity -or $item.BusinessAddressPostalCode -or $item.BusinessAddressCountry -or $item.BusinessAddressState) {
     $bizAddr = @{
@@ -94,6 +151,7 @@ function Convert-OutlookContactToObj($item) {
     }
   }
 
+  # Privatadresse nur anlegen, wenn mindestens ein Adressbestandteil befuellt ist
   $homeAddr = $null
   if ($item.HomeAddressStreet -or $item.HomeAddressCity -or $item.HomeAddressPostalCode -or $item.HomeAddressCountry -or $item.HomeAddressState) {
     $homeAddr = @{
@@ -105,6 +163,7 @@ function Convert-OutlookContactToObj($item) {
     }
   }
 
+  # Weitere Adresse nur anlegen, wenn mindestens ein Adressbestandteil befuellt ist
   $otherAddr = $null
   if ($item.OtherAddressStreet -or $item.OtherAddressCity -or $item.OtherAddressPostalCode -or $item.OtherAddressCountry -or $item.OtherAddressState) {
     $otherAddr = @{
@@ -116,6 +175,7 @@ function Convert-OutlookContactToObj($item) {
     }
   }
 
+  # Einheitliche Rueckgabestruktur analog zu Microsoft Graph Contacts
   return @{
     id = [string]$item.EntryID
     displayName = [string]$item.FullName
@@ -140,75 +200,135 @@ function Convert-OutlookContactToObj($item) {
   }
 }
 
+# Hilfsfunktion zur sicheren Pruefung, ob eine JSON-Eigenschaft explizit (auch als null) vorhanden ist.
+function Has-Prop($obj, [string]$name) {
+  return ($null -ne $obj -and $null -ne $obj.PSObject.Properties[$name])
+}
+
+# Konvertiert null sicher in einen leeren String, um Felder in Outlook-COM gezielt zu leeren.
+function Get-Str($val) {
+  if ($null -eq $val) { return '' }
+  return [string]$val
+}
+
+# Uebertraegt alle Kontaktfelder (inklusive explizitem Leeren bei Undo-Snapshots) auf ein Outlook-ContactItem.
 function Apply-PayloadToContact($item, $p) {
-  if ($null -ne $p.title) { $item.Title = [string]$p.title }
-  if ($null -ne $p.givenName) { $item.FirstName = [string]$p.givenName }
-  if ($null -ne $p.middleName) { $item.MiddleName = [string]$p.middleName }
-  if ($null -ne $p.surname) { $item.LastName = [string]$p.surname }
-  if ($null -ne $p.displayName -and [string]$p.displayName -ne '') {
-    try { $item.FileAs = [string]$p.displayName } catch {}
+  # Skalare Textfelder bei Vorhandensein (auch null/leer) exakt setzen
+  if (Has-Prop $p 'title') { $item.Title = Get-Str $p.title }
+  if (Has-Prop $p 'givenName') { $item.FirstName = Get-Str $p.givenName }
+  if (Has-Prop $p 'middleName') { $item.MiddleName = Get-Str $p.middleName }
+  if (Has-Prop $p 'surname') { $item.LastName = Get-Str $p.surname }
+  if (Has-Prop $p 'displayName') {
+    try { $item.FileAs = Get-Str $p.displayName } catch {}
   }
-  if ($null -ne $p.companyName) { $item.CompanyName = [string]$p.companyName }
-  if ($null -ne $p.department) { $item.Department = [string]$p.department }
-  if ($null -ne $p.jobTitle) { $item.JobTitle = [string]$p.jobTitle }
-  if ($null -ne $p.businessHomePage) { $item.BusinessHomePage = [string]$p.businessHomePage }
-  if ($null -ne $p.personalNotes) { $item.Body = [string]$p.personalNotes }
-  if ($null -ne $p.mobilePhone) { $item.MobileTelephoneNumber = [string]$p.mobilePhone }
+  if (Has-Prop $p 'companyName') { $item.CompanyName = Get-Str $p.companyName }
+  if (Has-Prop $p 'department') { $item.Department = Get-Str $p.department }
+  if (Has-Prop $p 'jobTitle') { $item.JobTitle = Get-Str $p.jobTitle }
+  if (Has-Prop $p 'businessHomePage') { $item.BusinessHomePage = Get-Str $p.businessHomePage }
+  if (Has-Prop $p 'personalNotes') { $item.Body = Get-Str $p.personalNotes }
+  if (Has-Prop $p 'mobilePhone') { $item.MobileTelephoneNumber = Get-Str $p.mobilePhone }
 
-  if ($null -ne $p.emailAddresses) {
-    $emArr = @($p.emailAddresses)
-    if ($emArr.Count -ge 1 -and $emArr[0].address) { $item.Email1Address = [string]$emArr[0].address }
-    if ($emArr.Count -ge 2 -and $emArr[1].address) { $item.Email2Address = [string]$emArr[1].address }
-    if ($emArr.Count -ge 3 -and $emArr[2].address) { $item.Email3Address = [string]$emArr[2].address }
-  }
-
-  if ($null -ne $p.businessPhones) {
-    $bpArr = @($p.businessPhones)
-    if ($bpArr.Count -ge 1) { $item.BusinessTelephoneNumber = [string]$bpArr[0] }
-    if ($bpArr.Count -ge 2) { $item.Business2TelephoneNumber = [string]$bpArr[1] }
+  # Bis zu drei E-Mail-Slots aktualisieren oder bei Undo wieder leeren
+  if (Has-Prop $p 'emailAddresses') {
+    $emArr = if ($null -eq $p.emailAddresses) { @() } else { @($p.emailAddresses) }
+    $item.Email1Address = if ($emArr.Count -ge 1 -and $null -ne $emArr[0] -and $emArr[0].address) { [string]$emArr[0].address } else { '' }
+    $item.Email2Address = if ($emArr.Count -ge 2 -and $null -ne $emArr[1] -and $emArr[1].address) { [string]$emArr[1].address } else { '' }
+    $item.Email3Address = if ($emArr.Count -ge 3 -and $null -ne $emArr[2] -and $emArr[2].address) { [string]$emArr[2].address } else { '' }
   }
 
-  if ($null -ne $p.homePhones) {
-    $hpArr = @($p.homePhones)
-    if ($hpArr.Count -ge 1) { $item.HomeTelephoneNumber = [string]$hpArr[0] }
-    if ($hpArr.Count -ge 2) { $item.Home2TelephoneNumber = [string]$hpArr[1] }
+  # Geschaeftliche Telefonnummern (Slot 1 & 2) aktualisieren oder leeren
+  if (Has-Prop $p 'businessPhones') {
+    $bpArr = if ($null -eq $p.businessPhones) { @() } else { @($p.businessPhones) }
+    $item.BusinessTelephoneNumber = if ($bpArr.Count -ge 1 -and $null -ne $bpArr[0]) { [string]$bpArr[0] } else { '' }
+    $item.Business2TelephoneNumber = if ($bpArr.Count -ge 2 -and $null -ne $bpArr[1]) { [string]$bpArr[1] } else { '' }
   }
 
-  if ($null -ne $p.businessAddress) {
-    if ($null -ne $p.businessAddress.street) { $item.BusinessAddressStreet = [string]$p.businessAddress.street }
-    if ($null -ne $p.businessAddress.city) { $item.BusinessAddressCity = [string]$p.businessAddress.city }
-    if ($null -ne $p.businessAddress.state) { $item.BusinessAddressState = [string]$p.businessAddress.state }
-    if ($null -ne $p.businessAddress.postalCode) { $item.BusinessAddressPostalCode = [string]$p.businessAddress.postalCode }
-    if ($null -ne $p.businessAddress.countryOrRegion) { $item.BusinessAddressCountry = [string]$p.businessAddress.countryOrRegion }
+  # Private Telefonnummern (Slot 1 & 2) aktualisieren oder leeren
+  if (Has-Prop $p 'homePhones') {
+    $hpArr = if ($null -eq $p.homePhones) { @() } else { @($p.homePhones) }
+    $item.HomeTelephoneNumber = if ($hpArr.Count -ge 1 -and $null -ne $hpArr[0]) { [string]$hpArr[0] } else { '' }
+    $item.Home2TelephoneNumber = if ($hpArr.Count -ge 2 -and $null -ne $hpArr[1]) { [string]$hpArr[1] } else { '' }
   }
 
-  if ($null -ne $p.homeAddress) {
-    if ($null -ne $p.homeAddress.street) { $item.HomeAddressStreet = [string]$p.homeAddress.street }
-    if ($null -ne $p.homeAddress.city) { $item.HomeAddressCity = [string]$p.homeAddress.city }
-    if ($null -ne $p.homeAddress.state) { $item.HomeAddressState = [string]$p.homeAddress.state }
-    if ($null -ne $p.homeAddress.postalCode) { $item.HomeAddressPostalCode = [string]$p.homeAddress.postalCode }
-    if ($null -ne $p.homeAddress.countryOrRegion) { $item.HomeAddressCountry = [string]$p.homeAddress.countryOrRegion }
+  # Geschaeftsadresse setzen oder komplett zuruecksetzen
+  if (Has-Prop $p 'businessAddress') {
+    $ba = $p.businessAddress
+    # Bei null alle Teilfelder aktiv loeschen, sonst uebergebene Adresszeilen schreiben
+    if ($null -eq $ba) {
+      $item.BusinessAddressStreet = ''
+      $item.BusinessAddressCity = ''
+      $item.BusinessAddressState = ''
+      $item.BusinessAddressPostalCode = ''
+      $item.BusinessAddressCountry = ''
+    } else {
+      $item.BusinessAddressStreet = Get-Str $ba.street
+      $item.BusinessAddressCity = Get-Str $ba.city
+      $item.BusinessAddressState = Get-Str $ba.state
+      $item.BusinessAddressPostalCode = Get-Str $ba.postalCode
+      $item.BusinessAddressCountry = Get-Str $ba.countryOrRegion
+    }
   }
 
-  if ($null -ne $p.otherAddress) {
-    if ($null -ne $p.otherAddress.street) { $item.OtherAddressStreet = [string]$p.otherAddress.street }
-    if ($null -ne $p.otherAddress.city) { $item.OtherAddressCity = [string]$p.otherAddress.city }
-    if ($null -ne $p.otherAddress.state) { $item.OtherAddressState = [string]$p.otherAddress.state }
-    if ($null -ne $p.otherAddress.postalCode) { $item.OtherAddressPostalCode = [string]$p.otherAddress.postalCode }
-    if ($null -ne $p.otherAddress.countryOrRegion) { $item.OtherAddressCountry = [string]$p.otherAddress.countryOrRegion }
+  # Privatadresse setzen oder komplett zuruecksetzen
+  if (Has-Prop $p 'homeAddress') {
+    $ha = $p.homeAddress
+    # Bei null alle Teilfelder aktiv loeschen, sonst uebergebene Adresszeilen schreiben
+    if ($null -eq $ha) {
+      $item.HomeAddressStreet = ''
+      $item.HomeAddressCity = ''
+      $item.HomeAddressState = ''
+      $item.HomeAddressPostalCode = ''
+      $item.HomeAddressCountry = ''
+    } else {
+      $item.HomeAddressStreet = Get-Str $ha.street
+      $item.HomeAddressCity = Get-Str $ha.city
+      $item.HomeAddressState = Get-Str $ha.state
+      $item.HomeAddressPostalCode = Get-Str $ha.postalCode
+      $item.HomeAddressCountry = Get-Str $ha.countryOrRegion
+    }
   }
 
-  if ($null -ne $p.birthday -and [string]$p.birthday -match '^\\d{4}-\\d{2}-\\d{2}$') {
-    try {
-      $item.Birthday = [datetime]::ParseExact([string]$p.birthday, 'yyyy-MM-dd', $null)
-    } catch {}
+  # Sonstige Adresse setzen oder komplett zuruecksetzen
+  if (Has-Prop $p 'otherAddress') {
+    $oa = $p.otherAddress
+    # Bei null alle Teilfelder aktiv loeschen, sonst uebergebene Adresszeilen schreiben
+    if ($null -eq $oa) {
+      $item.OtherAddressStreet = ''
+      $item.OtherAddressCity = ''
+      $item.OtherAddressState = ''
+      $item.OtherAddressPostalCode = ''
+      $item.OtherAddressCountry = ''
+    } else {
+      $item.OtherAddressStreet = Get-Str $oa.street
+      $item.OtherAddressCity = Get-Str $oa.city
+      $item.OtherAddressState = Get-Str $oa.state
+      $item.OtherAddressPostalCode = Get-Str $oa.postalCode
+      $item.OtherAddressCountry = Get-Str $oa.countryOrRegion
+    }
   }
 
-  if ($null -ne $p.categories) {
-    $item.Categories = (@($p.categories) -join ', ')
+  # Geburtstag parsen (inkl. ISO-Zeitstempel wie YYYY-MM-DDTHH:mm:ssZ) oder per Sentinel 4501-01-01 leeren
+  if (Has-Prop $p 'birthday') {
+    $bdayStr = Get-Str $p.birthday
+    # Gueltiges ISO-Datum sicher mit InvariantCulture parsen; bei Leerstring Sentinel-Datum setzen
+    if ($bdayStr -match '^(\\d{4}-\\d{2}-\\d{2})(?:T.*)?$') {
+      try {
+        $item.Birthday = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
+      } catch {}
+    } elseif ($bdayStr -eq '') {
+      try {
+        $item.Birthday = [datetime]::new(4501, 1, 1)
+      } catch {}
+    }
+  }
+
+  # Kategorien setzen oder bei leerem Array/null leeren
+  if (Has-Prop $p 'categories') {
+    $item.Categories = if ($null -eq $p.categories) { '' } else { (@($p.categories) -join ', ') }
   }
 }
 
+# Eingabe-JSON laden und Outlook MAPI-Namespace sowie Standard-Kontakteordner (Typ 10) oeffnen
 $rawInput = Get-Content -Path $InputPath -Raw -Encoding UTF8
 $req = $rawInput | ConvertFrom-Json
 
@@ -216,10 +336,13 @@ $outlook = Get-OutlookApp
 $ns = $outlook.GetNamespace("MAPI")
 $defaultContacts = $ns.GetDefaultFolder(10)
 
+# Je nach angeforderter Bridge-Aktion die passende Outlook-COM-Operation ausfuehren
 switch ($req.action) {
+  # Aktion 1: Aktuelles Outlook-Profil samt Anzeigenamen und primaerer SMTP-Adresse ermitteln
   "connect" {
     $userName = "Lokales Outlook"
     $userEmail = ""
+    # Zuerst ueber CurrentUser / ExchangeUser versuchen
     try {
       $curr = $ns.CurrentUser
       if ($curr -and $curr.Name) { $userName = [string]$curr.Name }
@@ -231,6 +354,7 @@ switch ($req.action) {
         if (-not $userEmail -and $curr.Address -match '@') { $userEmail = [string]$curr.Address }
       }
     } catch {}
+    # Fallback auf das erste eingerichtete Outlook-Konto, falls ExchangeUser leer blieb
     if (-not $userEmail) {
       try {
         if ($ns.Accounts -and $ns.Accounts.Count -ge 1) {
@@ -246,8 +370,10 @@ switch ($req.action) {
     $out | ConvertTo-Json -Depth 6 -Compress
   }
 
+  # Aktion 2: Standardordner plus alle direkten Kontakt-Unterordner (DefaultItemType -eq 2) auflisten
   "listFolders" {
     $folders = @(@{ id = "default"; displayName = "Kontakte (Standardordner)"; isDefault = $true })
+    # Unterordner filtern und nur reine Kontaktordner zur Auswahl anbieten
     foreach ($sub in $defaultContacts.Folders) {
       if ($sub.DefaultItemType -eq 2) {
         $folders += @{ id = [string]$sub.EntryID; displayName = [string]$sub.Name; isDefault = $false }
@@ -256,12 +382,15 @@ switch ($req.action) {
     ConvertTo-Json -InputObject $folders -Depth 4 -Compress
   }
 
+  # Aktion 3: Kontakt-Unterordner anhand des Namens wiederfinden oder neu anlegen
   "createFolder" {
     $targetName = [string]$req.displayName
     $existing = $null
+    # Vorhandene Unterordner durchsuchen, um Duplikate beim Ordnernamen zu vermeiden
     foreach ($sub in $defaultContacts.Folders) {
       if ($sub.Name -eq $targetName) { $existing = $sub; break }
     }
+    # Nur anlegen, wenn kein gleichnamiger Unterordner gefunden wurde
     if (-not $existing) {
       $existing = $defaultContacts.Folders.Add($targetName, 10)
     }
@@ -269,34 +398,51 @@ switch ($req.action) {
     $out | ConvertTo-Json -Depth 4 -Compress
   }
 
+  # Aktion 4: Alle lokalen Kontakte fuer Dubletten-Erkennung und Smart-Merge auslesen
   "listContacts" {
     $result = New-Object System.Collections.ArrayList
     $targetFolders = @($defaultContacts)
+    # Unterordner vom Typ Kontakt (DefaultItemType -eq 2) ebenfalls einlesen
     foreach ($sub in $defaultContacts.Folders) {
       if ($sub.DefaultItemType -eq 2) { $targetFolders += $sub }
     }
+    # Alle gesammelten Kontaktordner bis zum Safety-Cap von 10.000 Kontakten durchlaufen
     foreach ($fld in $targetFolders) {
+      # Einzelne Elemente des Ordners iterieren
       foreach ($item in $fld.Items) {
-        if ($result.Count -ge 1500) { break }
+        if ($result.Count -ge 10000) { break }
+        # Nur echte ContactItems (Class 40), keine Verteilerlisten uebernehmen
         if ($item.Class -eq 40) {
           [void]$result.Add((Convert-OutlookContactToObj $item))
         }
       }
-      if ($result.Count -ge 1500) { break }
+      if ($result.Count -ge 10000) { break }
     }
     ConvertTo-Json -InputObject $result.ToArray() -Depth 8 -Compress
   }
 
+  # Aktion 5: Kontakte einzeln im Zielordner erstellen oder ueber EntryID aktualisieren
   "sync" {
     $targetFolder = $defaultContacts
+    # Explizit gewaehlten Zielordner aufloesen und bei ungueltiger ID hart abbrechen
     if ($req.folderId -and [string]$req.folderId -ne "default") {
-      try { $targetFolder = $ns.GetFolderFromID([string]$req.folderId) } catch { $targetFolder = $defaultContacts }
+      try {
+        $targetFolder = $ns.GetFolderFromID([string]$req.folderId)
+      } catch {
+        throw "Zielordner mit ID '$($req.folderId)' konnte im lokalen Outlook nicht geoeffnet werden: $($_.Exception.Message)"
+      }
+      if (-not $targetFolder) {
+        throw "Zielordner mit ID '$($req.folderId)' existiert im lokalen Outlook nicht."
+      }
     }
 
     $results = @()
     $idx = 0
+    # Kontakte einzeln anlegen oder aktualisieren, damit Teilfehler sauber protokolliert werden
     foreach ($entry in $req.items) {
+      # Einzelkontakt gekapselt verarbeiten, damit ein Fehler nicht den restlichen Batch abbricht
       try {
+        # Update bei vorhandener targetEntryId, sonst neuen Outlook-Kontakt (Item-Typ 2) im Zielordner anlegen
         if ($entry.action -eq "update" -and $entry.targetEntryId) {
           $contactItem = $ns.GetItemFromID([string]$entry.targetEntryId)
           Apply-PayloadToContact $contactItem $entry.payload
@@ -316,10 +462,12 @@ switch ($req.action) {
     ConvertTo-Json -InputObject $results -Depth 6 -Compress
   }
 
+  # Aktion 6: Undo-Vorgang (neu erstellte Kontakte loeschen, aktualisierte per Snapshot wiederherstellen)
   "undo" {
     $deleted = 0
     $restored = 0
     $errors = @()
+    # Neu angelegte Kontakte anhand ihrer EntryID wieder loeschen
     foreach ($id in $req.deleteIds) {
       try {
         $item = $ns.GetItemFromID([string]$id)
@@ -328,6 +476,7 @@ switch ($req.action) {
         $errors += $_.Exception.Message
       }
     }
+    # Aktualisierte Kontakte auf ihren exakten Ausgangszustand zuruecksetzen
     foreach ($snap in $req.restoreItems) {
       try {
         $item = $ns.GetItemFromID([string]$snap.entryId)
@@ -346,13 +495,21 @@ switch ($req.action) {
 }
 `;
 
+/**
+ * Schreibt das PowerShell-Skript samt JSON-Anfrage mit UTF-8-BOM in einen sicheren Temp-Ordner,
+ * führt `powershell.exe` ohne sichtbares Fenster aus, parst das JSON-Ergebnis und räumt danach auf.
+ * @param payload Aktions-Payload für die Outlook-COM-Brücke.
+ * @returns Geparstes JSON-Ergebnis der PowerShell-Ausgabe.
+ */
 async function runOutlookBridge<T>(payload: Record<string, unknown>): Promise<T> {
   assertWindows();
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ki-outlook-'));
   const scriptPath = path.join(tmpDir, 'bridge.ps1');
   const inputPath = path.join(tmpDir, 'input.json');
 
+  // Skript und Eingabedaten temporär schreiben, ausführen und bei Erfolg wie Fehler sauber abbauen
   try {
+    // UTF-8-BOM erforderlich, damit Windows PowerShell 5.1 Umlaute und Sonderzeichen korrekt liest
     await fs.writeFile(scriptPath, `\uFEFF${POWERSHELL_SCRIPT}`, 'utf8');
     await fs.writeFile(inputPath, `\uFEFF${JSON.stringify(payload)}`, 'utf8');
 
@@ -378,6 +535,7 @@ async function runOutlookBridge<T>(payload: Record<string, unknown>): Promise<T>
     );
 
     const trimmed = stdout.trim();
+    // Leere Ausgabe (z. B. komplett leerer Kontaktordner) als leere Liste behandeln
     if (!trimmed) {
       return [] as unknown as T;
     }
@@ -386,43 +544,76 @@ async function runOutlookBridge<T>(payload: Record<string, unknown>): Promise<T>
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`Lokales Outlook nicht erreichbar: ${msg}`);
   } finally {
+    // Temporäre Brücke und JSON-Eingabedatei immer restlos entfernen
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
+/**
+ * Prüft die Verbindung zum lokalen klassischen Outlook und liest Benutzername sowie E-Mail-Adresse aus.
+ * @returns Benutzerinformationen für die Anzeige in `Header.tsx` und `SaveStep.tsx`.
+ */
 export async function connectLocalOutlook(): Promise<LocalOutlookConnectResult> {
   return await runOutlookBridge<LocalOutlookConnectResult>({ action: 'connect' });
 }
 
+/**
+ * Listet Standard- und Unter-Kontaktordner im lokalen Outlook auf.
+ * Vereinheitlicht die PowerShell-Einzelobjekt-Rückgabe immer auf ein Array.
+ * @returns Array aller gefundenen Kontaktordner.
+ */
 export async function listLocalOutlookFolders(): Promise<OutlookFolder[]> {
   const raw = await runOutlookBridge<OutlookFolder | OutlookFolder[]>({ action: 'listFolders' });
+  // PowerShell ConvertTo-Json gibt bei genau einem Ordner ein Einzelobjekt statt Array zurück
   return Array.isArray(raw) ? raw : [raw];
 }
 
+/**
+ * Erstellt oder findet einen Kontakt-Unterordner im lokalen Outlook.
+ * @param displayName Gewünschter Anzeigename des Zielordners.
+ * @returns Gefundener oder neu angelegter Ordner inklusive `EntryID`.
+ */
 export async function createLocalOutlookFolder(displayName: string): Promise<OutlookFolder> {
   return await runOutlookBridge<OutlookFolder>({ action: 'createFolder', displayName });
 }
 
+/**
+ * Lädt bestehende lokale Outlook-Kontakte für Smart-Merge-Abgleich und Backup-Export (`graphClient.ts`).
+ * @returns Normiertes Array bestehender Outlook-Kontakte (leer, falls keine vorhanden).
+ */
 export async function listLocalOutlookContacts(): Promise<OutlookExistingContact[]> {
   const raw = await runOutlookBridge<OutlookExistingContact | OutlookExistingContact[]>({
     action: 'listContacts',
   });
+  // PowerShell-ConvertTo-Json liefert bei 1 Element ein Objekt statt Array -> einheitlich als Array zurückgeben
   return Array.isArray(raw) ? raw : raw ? [raw] : [];
 }
 
+/**
+ * Erstellt oder aktualisiert Kontakte im gewählten lokalen Outlook-Ordner.
+ * @param params Zielordner-ID und Liste der Sync-Einträge.
+ * @returns Einzelergebnisse pro Index inklusive neuer/aktualisierter `EntryID`.
+ */
 export async function syncLocalOutlookContacts(params: {
   folderId: string;
   items: LocalSyncRequestItem[];
 }): Promise<LocalSyncResultItem[]> {
+  // Nichts ausführen, wenn die Übergabeliste leer ist
   if (params.items.length === 0) return [];
   const raw = await runOutlookBridge<LocalSyncResultItem | LocalSyncResultItem[]>({
     action: 'sync',
     folderId: params.folderId,
     items: params.items,
   });
+  // Einzelrückgabe aus ConvertTo-Json ebenfalls sauber in ein Array verpacken
   return Array.isArray(raw) ? raw : [raw];
 }
 
+/**
+ * Macht einen lokalen Outlook-Sync rückgängig (löscht neu angelegte Kontakte und stellt Snapshots wieder her).
+ * @param params Zu löschende EntryIDs und wiederherzustellende Snapshot-Payloads.
+ * @returns Zusammenfassung gelöschter, wiederhergestellter und fehlgeschlagener Einträge.
+ */
 export async function undoLocalOutlookSync(params: {
   deleteIds: string[];
   restoreItems: Array<{ entryId: string; payload: Record<string, unknown> }>;
@@ -433,3 +624,4 @@ export async function undoLocalOutlookSync(params: {
     restoreItems: params.restoreItems,
   });
 }
+

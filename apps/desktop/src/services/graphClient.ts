@@ -1,3 +1,14 @@
+/**
+ * @file graphClient.ts
+ * @description Client-seitiger Synchronisations-, Abgleichs-, Undo- und Export-Layer.
+ * Verbindet die Anwendung wahlweise mit Microsoft Graph (`live`), lokalem Windows Outlook COM
+ * über Electron-IPC (`local-outlook`), direktem SMTP-vCard-Versand (`email-smtp`) oder dem
+ * lokalen Demo-Konto (`demo`). Stellt außerdem alle lokalen Datei-Exporte (VCF, ZIP, CSV, XLSX,
+ * LDIF, PDF) sowie das 1-Klick-Undo über gespeicherte Snapshots bereit.
+ * Verknüpft `App.tsx`, `SaveStep.tsx`, `HistoryModal.tsx`, `OutlookConnectModal.tsx`,
+ * `env.d.ts` (`window.kontaktDesktop`) und die Konverter aus `@kontakt-import/shared`.
+ */
+
 import {
   contactsToExcelBuffer,
   contactsToGoogleCsv,
@@ -20,34 +31,92 @@ import {
 } from '@kontakt-import/shared';
 import { BACKEND_URL } from './fileProcessor';
 
+/** Zugangsdaten für den direkten SMTP-E-Mail-Versand (werden ausschließlich flüchtig im RAM gehalten). */
 export interface EmailPasswordCredentials {
+  /** Absender-/Anmelde-E-Mail-Adresse des Nutzers. */
   email: string;
+  /** Passwort oder App-Passwort für die SMTP-Authentifizierung. */
   password: string;
+  /** Optional manuell angegebener SMTP-Hostname (sonst automatische Erkennung im Main-Prozess). */
   smtpHost?: string;
+  /** Optional manuell angegebener SMTP-Port (z. B. 465 oder 587). */
   smtpPort?: number;
 }
 
+/** Aktive Benutzersitzung für den Zielspeicher-Schritt (`SaveStep.tsx`) und die Duplikatprüfung (`App.tsx`). */
 export interface MicrosoftSession {
+  /** Verwendeter Verbindungsmodus zur Zielübertragung. */
   mode: 'live' | 'local-outlook' | 'email-smtp' | 'demo';
+  /** OAuth-Bearer-Token für Microsoft Graph (nur im Modus `live`). */
   accessToken?: string;
+  /** Flüchtige SMTP-Zugangsdaten für direkten vCard-E-Mail-Versand (nur im Modus `email-smtp`). */
   emailCredentials?: EmailPasswordCredentials;
+  /** Anzeigename des verbundenen Kontos für die Kopfzeile (`Header.tsx`). */
   userName: string;
+  /** E-Mail-Adresse oder Profilbezeichnung des verbundenen Kontos. */
   userEmail: string;
 }
 
+/** Persistierte Azure-App-Registrierungskonfiguration des Nutzers (Client-ID und Tenant-ID). */
 export interface SavedMicrosoftConfig {
+  /** Azure AD / Entra ID Application (Client) ID für PKCE-OAuth. */
   clientId: string;
+  /** Mandanten-ID oder `'common'` für private & geschäftliche Microsoft-Konten. */
   tenantId: string;
 }
 
+/** `localStorage`-Schlüssel zur Speicherung der benutzerdefinierten Azure-App-Konfiguration. */
 const MS_CONFIG_KEY = 'kontakt_import_microsoft_config_v1';
+/** Basis-URL für alle REST-Aufrufe gegen Microsoft Graph v1.0. */
 const GRAPH_BASE = 'https://graph.microsoft.com/v1.0';
 
+/**
+ * Prüft, ob ein Fehler durch einen bewussten Abbruch (`AbortController`) entstanden ist.
+ * @param err Abgefangenes Fehlerobjekt.
+ * @returns `true`, wenn der Vorgang explizit abgebrochen wurde.
+ */
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+/**
+ * Wartet asynchron eine definierte Millisekundenzahl und bricht sofort ab, sobald `signal` ausgelöst wird.
+ * Wichtig für Rate-Limit-Pausen und die Demo-Simulation, damit Stopp-Klicks verzögerungsfrei greifen.
+ * @param ms Wartezeit in Millisekunden.
+ * @param signal Optionales Abbruchsignal.
+ */
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  // Bereits abgebrochenes Signal sofort als `AbortError` ablehnen, ohne einen Timer anzulegen
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Lädt gespeicherte Azure-Client-ID und Tenant-ID aus `localStorage` oder Vite-Umgebungsvariablen.
+ * @returns Konfigurationsobjekt mit `clientId` und Standard-`tenantId` (`'common'`).
+ */
 export function getSavedMicrosoftConfig(): SavedMicrosoftConfig {
   const envClient = import.meta.env.VITE_MICROSOFT_CLIENT_ID?.trim() || '';
   const envTenant = import.meta.env.VITE_MICROSOFT_TENANT_ID?.trim() || 'common';
+  // Zugriff auf `localStorage` absichern (kann in restriktiven Browser-Kontexten fehlschlagen)
   try {
     const raw = localStorage.getItem(MS_CONFIG_KEY);
+    // Wenn der Nutzer bereits eine eigene Client-ID im UI gespeichert hat, bevorzugt diese nutzen
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SavedMicrosoftConfig>;
       return {
@@ -56,12 +125,17 @@ export function getSavedMicrosoftConfig(): SavedMicrosoftConfig {
       };
     }
   } catch {
-    // localStorage optional
+    // localStorage ist optional; bei Fehler auf Env-Defaults zurückfallen
   }
   return { clientId: envClient, tenantId: envTenant };
 }
 
+/**
+ * Speichert Azure-Client-ID und Tenant-ID benutzerfreundlich im `localStorage`.
+ * @param config Zu persistierende Azure-App-ID und Tenant-ID.
+ */
 export function saveMicrosoftConfig(config: SavedMicrosoftConfig): void {
+  // Schreibfehler bei gesperrtem Speicher still abfangen, da der aktuelle Login trotzdem funktioniert
   try {
     localStorage.setItem(
       MS_CONFIG_KEY,
@@ -75,25 +149,72 @@ export function saveMicrosoftConfig(config: SavedMicrosoftConfig): void {
   }
 }
 
-async function graphFetch<T>(accessToken: string, path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${GRAPH_BASE}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-  });
+/**
+ * Führt einen authentifizierten Request gegen Microsoft Graph aus.
+ * Beachtet HTTP `429` / `503` samt `Retry-After`-Header (max. 2 Wiederholungen)
+ * und validiert absolute `@odata.nextLink`-URLs streng gegen `https://graph.microsoft.com/`.
+ * @param accessToken Gültiges OAuth-Bearer-Token des Nutzers.
+ * @param pathOrNextLink Relativer Graph-Endpunkt oder vollständiger `@odata.nextLink`.
+ * @param init Optionale Fetch-Parameter (Methode, Body, `AbortSignal`).
+ * @returns Geparstes JSON-Ergebnis oder `{}` bei HTTP `204 No Content`.
+ */
+async function graphFetch<T>(
+  accessToken: string,
+  pathOrNextLink: string,
+  init?: RequestInit,
+): Promise<T> {
+  // Relative Pfade mit `GRAPH_BASE` verknüpfen; Paginierungslinks (`@odata.nextLink`) sind bereits absolut
+  const url = pathOrNextLink.startsWith('http')
+    ? pathOrNextLink
+    : `${GRAPH_BASE}${pathOrNextLink}`;
 
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Microsoft Graph Fehler (${res.status}): ${body.slice(0, 200)}`);
+  // Sicherheitsprüfung: Bearer-Token niemals an unerwartete Dritt-Hosts aus einem manipulierten nextLink senden
+  if (!url.startsWith('https://graph.microsoft.com/')) {
+    throw new Error('Ungültige Microsoft Graph Ziel-URL.');
   }
 
-  if (res.status === 204) return {} as T;
-  return (await res.json()) as T;
+  // Bis zu 2 automatische Retries bei Microsoft Graph Rate-Limiting (HTTP 429) oder vorübergehender Überlast (503)
+  for (let attempt = 0; attempt <= 2; attempt++) {
+    const res = await fetch(url, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        ...(init?.headers ?? {}),
+      },
+    });
+
+    // Bei Rate-Limit oder Service Unavailable gemäß `Retry-After`-Header pausieren und erneut versuchen
+    if ((res.status === 429 || res.status === 503) && attempt < 2) {
+      const retryAfterSec = Number.parseFloat(res.headers.get('Retry-After') || '');
+      const waitMs = Number.isFinite(retryAfterSec)
+        ? Math.min(Math.max(retryAfterSec * 1000, 500), 15000)
+        : 1500 * (attempt + 1);
+      await abortableDelay(waitMs, init?.signal ?? undefined);
+      continue;
+    }
+
+    // Alle anderen HTTP-Fehler mit gekürztem Servertext für verständliche Fehlermeldungen werfen
+    if (!res.ok) {
+      const body = await res.text();
+      throw new Error(`Microsoft Graph Fehler (${res.status}): ${body.slice(0, 200)}`);
+    }
+
+    // DELETE- oder leere Antworten (HTTP 204) enthalten keinen JSON-Body
+    if (res.status === 204) return {} as T;
+    return (await res.json()) as T;
+  }
+
+  throw new Error('Microsoft Graph Limit überschritten (429). Bitte kurz warten und erneut versuchen.');
 }
 
+/**
+ * Authentifiziert den Nutzer per Microsoft OAuth PKCE über Electron und lädt Basis-Profildaten.
+ * @param overrideClientId Optionale benutzerdefinierte Azure-Client-ID aus dem Anmelde-Dialog.
+ * @param overrideTenantId Optionale Tenant-ID (Standard: `'common'`).
+ * @param loginHint Optionale vorausgefüllte E-Mail-Adresse für die Microsoft-Anmeldung.
+ * @returns Aktive `live`-Sitzung mit Access-Token und Benutzerprofil.
+ */
 export async function loginWithMicrosoft(
   overrideClientId?: string,
   overrideTenantId?: string,
@@ -103,12 +224,14 @@ export async function loginWithMicrosoft(
   const clientId = overrideClientId?.trim() || saved.clientId;
   const tenantId = overrideTenantId?.trim() || saved.tenantId || 'common';
 
+  // Ohne konfigurierte Azure-App-ID ist kein OAuth-PKCE-Flow möglich
   if (!clientId) {
     throw new Error(
       'Keine Microsoft Client-ID hinterlegt. Bitte trage deine Azure App Client-ID im Anmelde-Dialog ein oder verbinde direkt dein lokales Windows Outlook.',
     );
   }
 
+  // OAuth-Loopback-Server läuft ausschließlich im Electron-Main-Prozess
   if (!window.kontaktDesktop?.loginMicrosoft) {
     throw new Error(
       'Der native Microsoft-OAuth-Login läuft in der Desktop-App (Electron). Im Browser-Preview nutze bitte den Demo-Modus.',
@@ -135,9 +258,16 @@ export async function loginWithMicrosoft(
   };
 }
 
+/**
+ * Verifiziert klassische E-Mail-Zugangsdaten über den Electron-SMTP-Client und legt
+ * eine flüchtige `email-smtp`-Sitzung im Arbeitsspeicher an.
+ * @param creds E-Mail, Passwort und optionale manuelle SMTP-Host/Port-Angaben.
+ * @returns Sitzungsobjekt für den direkten vCard-E-Mail-Versand in `SaveStep.tsx`.
+ */
 export async function loginWithEmailPassword(
   creds: EmailPasswordCredentials,
 ): Promise<MicrosoftSession> {
+  // Direkte SMTP-Verbindungen über Sockets funktionieren nur über Electron-IPC, nicht im Browser
   if (!window.kontaktDesktop?.verifyEmailLogin) {
     throw new Error(
       'Die direkte E-Mail-Anmeldung läuft in der Desktop-App (Electron).',
@@ -163,7 +293,12 @@ export async function loginWithEmailPassword(
   };
 }
 
+/**
+ * Stellt unter Windows eine direkte Verbindung zum lokal installierten klassischen Outlook Desktop her.
+ * @returns Sitzung im Modus `'local-outlook'` mit ausgelesenem Profilnamen und Kontonamen.
+ */
 export async function connectLocalWindowsOutlook(): Promise<MicrosoftSession> {
+  // Lokale Outlook-COM-Brücke steht ausschließlich unter Windows in Electron bereit
   if (!window.kontaktDesktop?.localOutlookConnect) {
     throw new Error(
       'Die lokale Outlook-Direktverbindung funktioniert nur in der Windows Desktop-App.',
@@ -177,6 +312,10 @@ export async function connectLocalWindowsOutlook(): Promise<MicrosoftSession> {
   };
 }
 
+/**
+ * Erzeugt eine lokale Demo-Sitzung, mit der der gesamte Ablauf ohne echtes Outlook-Konto getestet werden kann.
+ * @returns Demo-Sitzungsobjekt mit Beispiel-Benutzerdaten.
+ */
 export function createDemoSession(): MicrosoftSession {
   return {
     mode: 'demo',
@@ -185,11 +324,18 @@ export function createDemoSession(): MicrosoftSession {
   };
 }
 
+/**
+ * Lädt verfügbare Kontaktordner passend zum jeweiligen Sitzungsmodus.
+ * @param session Aktive Benutzersitzung.
+ * @returns Liste von Zielordnern inklusive Standard-Kontakteordner.
+ */
 export async function fetchOutlookFolders(session: MicrosoftSession): Promise<OutlookFolder[]> {
+  // Bei reinem E-Mail-Versand gibt es nur einen virtuellen Standardeintrag
   if (session.mode === 'email-smtp') {
     return [{ id: 'default', displayName: 'E-Mail-Versand (.vcf)', isDefault: true }];
   }
 
+  // Bei lokalem Windows Outlook die echten MAPI-Kontaktordner über PowerShell/COM abrufen
   if (session.mode === 'local-outlook') {
     if (!window.kontaktDesktop?.localOutlookListFolders) {
       throw new Error('Lokale Outlook-Brücke nicht verfügbar.');
@@ -197,6 +343,7 @@ export async function fetchOutlookFolders(session: MicrosoftSession): Promise<Ou
     return await window.kontaktDesktop.localOutlookListFolders();
   }
 
+  // Im Demo-Modus oder ohne Token statische Beispielordner zurückliefern
   if (session.mode === 'demo' || !session.accessToken) {
     return [
       { id: 'default', displayName: 'Kontakte (Standardordner)', isDefault: true },
@@ -210,19 +357,28 @@ export async function fetchOutlookFolders(session: MicrosoftSession): Promise<Ou
     '/me/contactFolders?$top=50',
   );
 
+  // Den Hauptordner (`default`) immer vorangestellt lassen und weitere Unterordner aus Graph mappen
   return [
     { id: 'default', displayName: 'Kontakte (Standardordner)', isDefault: true },
     ...(data.value ?? []).map((f) => ({ id: f.id, displayName: f.displayName })),
   ];
 }
 
+/**
+ * Legt einen neuen Kontaktordner in Outlook (lokal, Demo oder Microsoft Graph) an.
+ * @param session Aktive Benutzersitzung.
+ * @param displayName Gewünschter Anzeigename des neuen Ordners.
+ * @returns Der neu angelegte Ordner inklusive ID.
+ */
 export async function createOutlookFolder(
   session: MicrosoftSession,
   displayName: string,
 ): Promise<OutlookFolder> {
   const cleanName = displayName.trim();
+  // Leere Ordnernamen sofort ablehnen, um Graph-/COM-Fehler zu vermeiden
   if (!cleanName) throw new Error('Ordnername darf nicht leer sein.');
 
+  // Ordneranlage im lokal installierten Windows Outlook ausführen
   if (session.mode === 'local-outlook') {
     if (!window.kontaktDesktop?.localOutlookCreateFolder) {
       throw new Error('Lokale Outlook-Brücke nicht verfügbar.');
@@ -230,6 +386,7 @@ export async function createOutlookFolder(
     return await window.kontaktDesktop.localOutlookCreateFolder(cleanName);
   }
 
+  // Im Demo-Modus einen temporären virtuellen Ordner zurückgeben
   if (session.mode === 'demo' || !session.accessToken) {
     return {
       id: `demo-folder-${Date.now()}`,
@@ -248,13 +405,20 @@ export async function createOutlookFolder(
   return { id: created.id, displayName: created.displayName };
 }
 
+/**
+ * Lädt alle vorhandenen Kontakte aus Outlook für den Duplikat- und Smart-Merge-Abgleich.
+ * @param session Aktive Benutzersitzung.
+ * @returns Liste bereits gespeicherter Outlook-Kontakte.
+ */
 export async function fetchExistingOutlookContacts(
   session: MicrosoftSession,
 ): Promise<OutlookExistingContact[]> {
+  // Im reinen SMTP-Versandmodus gibt es keinen Zugriff auf ein Outlook-Adressbuch
   if (session.mode === 'email-smtp') {
     return [];
   }
 
+  // Kontakte direkt aus dem lokalen Windows Outlook per COM abfragen
   if (session.mode === 'local-outlook') {
     if (!window.kontaktDesktop?.localOutlookListContacts) {
       return [];
@@ -262,6 +426,7 @@ export async function fetchExistingOutlookContacts(
     return await window.kontaktDesktop.localOutlookListContacts();
   }
 
+  // Im Demo-Modus einen repräsentativen Bestandskontakt für Merge-Tests bereitstellen
   if (session.mode === 'demo' || !session.accessToken) {
     return [
       {
@@ -290,15 +455,19 @@ export async function fetchExistingOutlookContacts(
   let nextPath: string | null =
     '/me/contacts?$top=200&$select=id,title,displayName,givenName,middleName,surname,companyName,department,jobTitle,emailAddresses,mobilePhone,businessPhones,homePhones,businessAddress,homeAddress,otherAddress,businessHomePage,birthday,personalNotes,categories';
 
-  for (let page = 0; page < 5 && nextPath; page++) {
-    const res = await fetch(nextPath.startsWith('http') ? nextPath : `${GRAPH_BASE}${nextPath}`, {
-      headers: { Authorization: `Bearer ${session.accessToken}` },
-    });
-    if (!res.ok) break;
-    const data = (await res.json()) as {
-      value?: OutlookExistingContact[];
-      '@odata.nextLink'?: string;
-    };
+  /** Erwartetes Antwortformat einer paginierten Microsoft-Graph-Kontaktabfrage. */
+  interface GraphContactsPage {
+    value?: OutlookExistingContact[];
+    '@odata.nextLink'?: string;
+  }
+
+  // Bis zu 50 Seiten (10.000 Kontakte) vollständig laden und bei API-Fehlern explizit abbrechen
+  for (let page = 0; page < 50 && nextPath; page++) {
+    const data: GraphContactsPage = await graphFetch<GraphContactsPage>(
+      session.accessToken,
+      nextPath,
+    );
+    // Empfangene Seitenergebnisse anhängen und zum nächsten Paginierungs-Link weitergehen
     if (data.value) all.push(...data.value);
     nextPath = data['@odata.nextLink'] ?? null;
   }
@@ -306,30 +475,13 @@ export async function fetchExistingOutlookContacts(
   return all;
 }
 
-function isAbortError(err: unknown): boolean {
-  return (
-    (err instanceof DOMException && err.name === 'AbortError') ||
-    (err instanceof Error && err.name === 'AbortError')
-  );
-}
-
-function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) {
-    return Promise.reject(new DOMException('Aborted', 'AbortError'));
-  }
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new DOMException('Aborted', 'AbortError'));
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
+/**
+ * Synchronisiert alle ausgewählten Kontakte in den gewünschten Outlook-Zielordner
+ * (per Smart-Merge bei bekannten Outlook-Duplikaten, Neuanlage oder Überspringen)
+ * und erstellt parallel einen vollständigen Verlaufseintrag inklusive Undo-Snapshots und vCard-Backup.
+ * @param params Sitzung, Kontakte, Bestandskontakte, Zielordner, Zusatzkategorien, Abbruchsignal & Fortschritt.
+ * @returns Zusammenfassender Sync-Bericht (`report`) und persistierbarer Verlaufseintrag (`historyEntry`).
+ */
 export async function syncContactsToOutlook(params: {
   session: MicrosoftSession;
   contacts: Contact[];
@@ -351,13 +503,16 @@ export async function syncContactsToOutlook(params: {
     onProgress,
   } = params;
 
+  // Im E-Mail-SMTP-Modus gibt es keine direkte Ordner-Sync; der Nutzer soll per E-Mail versenden
   if (session.mode === 'email-smtp') {
     throw new Error(
       'Für die direkte Outlook-Ordner-Synchronisierung melde dich bitte per Microsoft-Button oder lokalem Windows Outlook an. Mit E-Mail & Passwort kannst du die Kontakte direkt als Sammel-vCard per E-Mail senden.',
     );
   }
 
+  // Nur aktiv angehakte Kontakte in den Sync aufnehmen
   const selected = contacts.filter((c) => c.selected);
+  // Lookup-Map für schnellen O(1)-Zugriff auf bestehende Outlook-Kontakte beim Smart-Merge aufbauen
   const outlookById = new Map(outlookContacts.map((oc) => [oc.id, oc]));
 
   const report: SyncReport = {
@@ -370,6 +525,7 @@ export async function syncContactsToOutlook(params: {
   const createdOutlookIds: string[] = [];
   const updatedSnapshots: SyncUndoRecord[] = [];
 
+  // Pfad A: Lokales Windows Outlook COM — gebündelt in 10er-Chunks, um PowerShell-Prozessstarts zu minimieren
   if (session.mode === 'local-outlook') {
     if (!window.kontaktDesktop?.localOutlookSync) {
       throw new Error('Lokale Outlook-Synchronisierung nicht verfügbar.');
@@ -383,8 +539,10 @@ export async function syncContactsToOutlook(params: {
       previousPayload?: Record<string, unknown>;
     }> = [];
 
+    // Zunächst alle ausgewählten Kontakte für die COM-Warteschlange klassifizieren (skip / update / create)
     for (let i = 0; i < selected.length; i++) {
       const contact = selected[i];
+      // Als "skip" markierte Duplikate sofort zählen und nicht an Outlook senden
       if (contact.duplicate && contact.duplicateAction === 'skip') {
         report.skipped++;
         continue;
@@ -394,6 +552,7 @@ export async function syncContactsToOutlook(params: {
           ? outlookById.get(contact.duplicate.matchedId)
           : undefined;
 
+      // Bei gewünschtem Smart-Merge alten Zustand als Undo-Snapshot sichern und zusammengeführtes Payload erzeugen
       if (existingOutlook && contact.duplicateAction === 'update') {
         const merged = mergeContactWithOutlook(contact, existingOutlook, extraCategories);
         queue.push({
@@ -412,8 +571,10 @@ export async function syncContactsToOutlook(params: {
       }
     }
 
+    // Queue in 10er-Paketen ans lokale Outlook übergeben, damit Abbrüche und Fortschritt fein steuerbar bleiben
     const CHUNK = 10;
     for (let offset = 0; offset < queue.length; offset += CHUNK) {
+      // Vor jedem Paket prüfen, ob der Nutzer den Vorgang gestoppt hat
       if (signal?.aborted) {
         report.aborted = true;
         break;
@@ -427,6 +588,7 @@ export async function syncContactsToOutlook(params: {
         currentName: lastInSlice.contact.displayName,
       });
 
+      // Nur die für den IPC-Transfer benötigten seriellen Felder aus dem Slice projizieren
       const results = await window.kontaktDesktop.localOutlookSync({
         folderId,
         items: slice.map((q) => ({
@@ -436,9 +598,12 @@ export async function syncContactsToOutlook(params: {
         })),
       });
 
+      // Rückmeldungen des lokalen COM-Skripts elementweise für Zähler, Undo-IDs und Fehler auswerten
       for (const r of results) {
         const q = slice[r.index];
+        // Unerwartete Index-Antworten defensiv überspringen
         if (!q) continue;
+        // Erfolgreiche Einträge getrennt nach Update-Snapshot und neu angelegter EntryID verbuchen
         if (r.ok) {
           if (q.action === 'update' && q.targetEntryId && q.previousPayload) {
             updatedSnapshots.push({
@@ -461,7 +626,9 @@ export async function syncContactsToOutlook(params: {
       }
     }
   } else {
+    // Pfad B: Demo-Simulation oder direkte Microsoft Graph REST-API einzeln pro Kontakt durchlaufen
     for (let i = 0; i < selected.length; i++) {
+      // Vor jedem Kontakt prüfen, ob der Nutzer abgebrochen hat
       if (signal?.aborted) {
         report.aborted = true;
         break;
@@ -474,6 +641,7 @@ export async function syncContactsToOutlook(params: {
         currentName: contact.displayName,
       });
 
+      // Übersprungene Duplikate nicht an Outlook senden, sondern nur im Bericht zählen
       if (contact.duplicate && contact.duplicateAction === 'skip') {
         report.skipped++;
         continue;
@@ -484,7 +652,9 @@ export async function syncContactsToOutlook(params: {
           ? outlookById.get(contact.duplicate.matchedId)
           : undefined;
 
+      // Im Demo-Modus oder ohne Token nur eine abbrechbare Wartezeit simulieren und Fake-Undo-Daten erzeugen
       if (session.mode === 'demo' || !session.accessToken) {
+        // Wartezeit gegen Stopp-Klicks absichern
         try {
           await abortableDelay(140, signal);
         } catch (err) {
@@ -494,6 +664,7 @@ export async function syncContactsToOutlook(params: {
           }
           throw err;
         }
+        // Smart-Merge oder Neuanlage im Demo-Bericht realitätsnah nachbilden
         if (existingOutlook && contact.duplicateAction === 'update') {
           const merged = mergeContactWithOutlook(contact, existingOutlook, extraCategories);
           updatedSnapshots.push({
@@ -509,14 +680,20 @@ export async function syncContactsToOutlook(params: {
         continue;
       }
 
+      // Live-API-Aufruf pro Kontakt absichern, damit ein einzelner Datensatzfehler nicht alles stoppt
       try {
+        // Bestehenden Outlook-Kontakt per Smart-Merge aktualisieren
         if (existingOutlook && contact.duplicateAction === 'update') {
           const merged = mergeContactWithOutlook(contact, existingOutlook, extraCategories);
-          await graphFetch(session.accessToken, `/me/contacts/${existingOutlook.id}`, {
-            method: 'PATCH',
-            body: JSON.stringify(merged.mergedPayload),
-            signal,
-          });
+          await graphFetch(
+            session.accessToken,
+            `/me/contacts/${encodeURIComponent(existingOutlook.id)}`,
+            {
+              method: 'PATCH',
+              body: JSON.stringify(merged.mergedPayload),
+              signal,
+            },
+          );
           updatedSnapshots.push({
             outlookId: existingOutlook.id,
             displayName: contact.displayName,
@@ -524,22 +701,25 @@ export async function syncContactsToOutlook(params: {
           });
           report.updated++;
         } else {
+          // Neuen Kontakt im gewünschten Zielordner anlegen
           const payload = toGraphContactPayload(contact, extraCategories);
           const endpoint =
             folderId && folderId !== 'default'
-              ? `/me/contactFolders/${folderId}/contacts`
+              ? `/me/contactFolders/${encodeURIComponent(folderId)}/contacts`
               : '/me/contacts';
           const created = await graphFetch<{ id?: string }>(session.accessToken, endpoint, {
             method: 'POST',
             body: JSON.stringify(payload),
             signal,
           });
+          // Neue Outlook-ID für mögliches 1-Klick-Undo vormerken
           if (created.id) {
             createdOutlookIds.push(created.id);
           }
           report.created++;
         }
       } catch (err) {
+        // Bewussten Abbruch sofort beenden, damit bisherige Teil-Ergebnisse gesichert werden
         if (isAbortError(err)) {
           report.aborted = true;
           break;
@@ -553,6 +733,7 @@ export async function syncContactsToOutlook(params: {
     }
   }
 
+  // Verlaufseintrag inklusive deduplizierter Quelldateinamen, Undo-IDs und vCard-3.0-Backup erstellen
   const historyEntry: ImportHistoryEntry = {
     id: generateId(),
     timestamp: new Date().toISOString(),
@@ -569,6 +750,14 @@ export async function syncContactsToOutlook(params: {
   return { report, historyEntry };
 }
 
+/**
+ * Macht einen früheren Synchronisationslauf anhand des gespeicherten Verlaufseintrags rückgängig:
+ * neu angelegte Kontakte werden gelöscht und per Smart-Merge veränderte Kontakte auf den
+ * vorherigen Zustand (`previousPayload`) zurückgesetzt.
+ * @param session Aktive Benutzersitzung (muss zum Modus des Verlaufseintrags passen).
+ * @param entry Verlaufseintrag mit gespeicherten IDs und Snapshots.
+ * @returns Zähler der gelöschten und wiederhergestellten Kontakte sowie eventuelle Teilfehler.
+ */
 export async function undoOutlookSync(
   session: MicrosoftSession,
   entry: ImportHistoryEntry,
@@ -577,16 +766,19 @@ export async function undoOutlookSync(
   let restored = 0;
   const errors: string[] = [];
 
+  // Per SMTP versendete E-Mails lassen sich nachträglich nicht aus dem Postfach zurückrufen
   if (session.mode === 'email-smtp') {
     return { deleted: 0, restored: 0, errors: [] };
   }
 
+  // Undo für lokales Windows Outlook über das COM-PowerShell-Skript im Main-Prozess anstoßen
   if (session.mode === 'local-outlook') {
     if (!window.kontaktDesktop?.localOutlookUndo) {
       return { deleted: 0, restored: 0, errors: ['Lokales Outlook Undo nicht verfügbar.'] };
     }
     return await window.kontaktDesktop.localOutlookUndo({
       deleteIds: entry.createdOutlookIds,
+      // Undo-Snapshots in das vom COM-Handler erwartete `{ entryId, payload }`-Format überführen
       restoreItems: entry.updatedSnapshots.map((s) => ({
         entryId: s.outlookId,
         payload: s.previousPayload,
@@ -594,6 +786,7 @@ export async function undoOutlookSync(
     });
   }
 
+  // Im Demo-Modus oder ohne Token Undo-Zähler nach kurzer Simulation zurückliefern
   if (session.mode === 'demo' || !session.accessToken) {
     await new Promise((r) => setTimeout(r, 350));
     return {
@@ -603,18 +796,24 @@ export async function undoOutlookSync(
     };
   }
 
+  // Neu erzeugte Outlook-Kontakte anhand ihrer ID rückstandslos löschen
   for (const id of entry.createdOutlookIds) {
+    // Fehler bei einzelnen bereits manuell gelöschten Kontakten sammeln statt gesamten Undo-Lauf abzubrechen
     try {
-      await graphFetch(session.accessToken, `/me/contacts/${id}`, { method: 'DELETE' });
+      await graphFetch(session.accessToken, `/me/contacts/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
       deleted++;
     } catch (err) {
       errors.push(err instanceof Error ? err.message : String(err));
     }
   }
 
+  // Geänderte Kontakte anhand ihres gespeicherten Snapshots wiederherstellen
   for (const snap of entry.updatedSnapshots) {
+    // Einzelne Wiederherstellungsfehler protokollieren, damit restliche Kontakte dennoch restauriert werden
     try {
-      await graphFetch(session.accessToken, `/me/contacts/${snap.outlookId}`, {
+      await graphFetch(session.accessToken, `/me/contacts/${encodeURIComponent(snap.outlookId)}`, {
         method: 'PATCH',
         body: JSON.stringify(snap.previousPayload),
       });
@@ -627,12 +826,18 @@ export async function undoOutlookSync(
   return { deleted, restored, errors };
 }
 
+/**
+ * Sendet die exportierte Sammel-vCard entweder direkt per SMTP (Desktop) oder über das Backend.
+ * @param params Zieladresse, zu exportierende Kontakte, UI-Sprache und optionale aktive Sitzung.
+ * @returns Erfolgsstatus und Hinweistext für die Rückmeldung in `SaveStep.tsx`.
+ */
 export async function sendFallbackEmail(params: {
   to: string;
   contacts: Contact[];
   language: 'de' | 'en';
   session?: MicrosoftSession | null;
 }): Promise<{ sent: boolean; message: string }> {
+  // Direkter SMTP-Versand hat Vorrang, wenn ein E-Mail-Konto in der Desktop-App verknüpft ist
   if (
     params.session?.mode === 'email-smtp' &&
     params.session.emailCredentials &&
@@ -648,6 +853,7 @@ export async function sendFallbackEmail(params: {
     });
   }
 
+  // Alternativer E-Mail-Versand über das optionale Web-Backend (falls kein SMTP-Login aktiv)
   const res = await fetch(`${BACKEND_URL}/api/send-email`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -662,6 +868,7 @@ export async function sendFallbackEmail(params: {
     message?: string;
     error?: string;
   };
+  // HTTP-Fehler des Mail-Endpunkts mit Servermeldung weitergeben
   if (!res.ok) {
     throw new Error(data.error || `HTTP ${res.status}`);
   }
@@ -671,15 +878,23 @@ export async function sendFallbackEmail(params: {
   };
 }
 
+/**
+ * Löst im Browser einen Datei-Download aus und gibt die Blob-URL verzögert frei,
+ * damit Electron/Browser den Stream vollständig übernehmen kann.
+ * @param blob Erzeugter Datei-Blob im Speicher.
+ * @param fileName Vorgeschlagener Dateiname für den Download.
+ */
 function triggerBrowserDownload(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = fileName;
   a.click();
-  URL.revokeObjectURL(url);
+  // Kurze Verzögerung verhindert abgeschnittene Downloads in Chromium/Electron
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Alle vom Export-Layer in `SaveStep.tsx` und `HistoryModal.tsx` unterstützten Zielformate. */
 export type ExportFormat =
   | 'vcf'
   | 'vcf-zip'
@@ -689,6 +904,14 @@ export type ExportFormat =
   | 'ldif'
   | 'pdf';
 
+/**
+ * Exportiert eine Kontaktliste wahlweise über native Electron-Speicherdialoge oder per
+ * Browser-Download in eines der sieben unterstützten Ausgabeformate.
+ * @param contacts Zu exportierende Kontakte.
+ * @param format Gewünschtes Ausgabeformat (`vcf`, `vcf-zip`, `csv`, `google-csv`, `xlsx`, `ldif`, `pdf`).
+ * @param options Optionale Formatierungsparameter (vCard-Version, ZIP-Dateinamenschema, Basisname).
+ * @returns `true`, wenn die Datei gespeichert/heruntergeladen wurde; `false` bei Abbruch im Dialog.
+ */
 export async function saveLocalExport(
   contacts: Contact[],
   format: ExportFormat,
@@ -701,6 +924,7 @@ export async function saveLocalExport(
   const version = options?.vCardVersion ?? '3.0';
   const base = options?.defaultBaseName || 'kontakte';
 
+  // Einzel-vCards als ZIP-Archiv erzeugen (ideal für klassisches Windows Outlook per Doppelklick)
   if (format === 'vcf-zip') {
     const zipBytes = await contactsToIndividualVCardZip(
       contacts,
@@ -708,6 +932,7 @@ export async function saveLocalExport(
       options?.zipNaming ?? 'fullname',
     );
     const fileName = `${base}-einzel-vcards.zip`;
+    // In Electron den nativen Datei-Speichern-Dialog verwenden, sonst Browser-Download auslösen
     if (window.kontaktDesktop?.saveBinaryFile) {
       const res = await window.kontaktDesktop.saveBinaryFile({
         defaultName: fileName,
@@ -721,9 +946,11 @@ export async function saveLocalExport(
     return true;
   }
 
+  // Excel-Arbeitsmappe (`.xlsx`) mit vollständigen Spalten generieren
   if (format === 'xlsx') {
     const xlsxBytes = contactsToExcelBuffer(contacts);
     const fileName = `${base}.xlsx`;
+    // Binärdatei bevorzugt nativ über Electron speichern
     if (window.kontaktDesktop?.saveBinaryFile) {
       const res = await window.kontaktDesktop.saveBinaryFile({
         defaultName: fileName,
@@ -742,9 +969,11 @@ export async function saveLocalExport(
     return true;
   }
 
+  // Druckbare Kontaktliste als PDF über Electron (`printToPDF`) oder Browser-Druckvorschau erzeugen
   if (format === 'pdf') {
     const html = contactsToPrintableHtml(contacts);
     const fileName = `${base}.pdf`;
+    // In Electron unsichtbar als echtes PDF rendern und im gewählten Zielpfad speichern
     if (window.kontaktDesktop?.printHtmlToPdf) {
       const res = await window.kontaktDesktop.printHtmlToPdf({
         defaultName: fileName,
@@ -753,6 +982,7 @@ export async function saveLocalExport(
       return res.saved;
     }
     const win = window.open('', '_blank');
+    // Falls kein Popup-Blocker greift, HTML in ein neues Fenster schreiben und den Druckdialog öffnen
     if (win) {
       win.document.write(html);
       win.document.close();
@@ -762,12 +992,14 @@ export async function saveLocalExport(
     return true;
   }
 
+  // Textbasierte Exportformate vorbereiten (Standard: Sammel-vCard)
   let content = '';
   let defaultName = `${base}.vcf`;
   let filterName = 'vCard Datei';
   let extension = 'vcf';
   let mime = 'text/vcard;charset=utf-8';
 
+  // Je nach gewähltem Textformat den passenden Konverter aus `@kontakt-import/shared` und Dateiendung wählen
   if (format === 'vcf') {
     content = contactsToVCard(contacts, version);
   } else if (format === 'csv') {
@@ -790,6 +1022,7 @@ export async function saveLocalExport(
     mime = 'text/plain;charset=utf-8';
   }
 
+  // Textdatei in Electron über nativen Speicherdialog ablegen
   if (window.kontaktDesktop?.saveTextFile) {
     const res = await window.kontaktDesktop.saveTextFile({
       defaultName,
@@ -800,6 +1033,7 @@ export async function saveLocalExport(
     return res.saved;
   }
 
+  // Webbrowser-Fallback per Blob-Download
   triggerBrowserDownload(new Blob([content], { type: mime }), defaultName);
   return true;
 }

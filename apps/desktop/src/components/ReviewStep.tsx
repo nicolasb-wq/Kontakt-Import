@@ -1,3 +1,18 @@
+/**
+ * @file ReviewStep.tsx
+ * @description Schritt 2 des 3-Schritt-Assistenten: Prüf-, Bereinigungs- und Kontrollansicht aller
+ * eingelesenen Kontakte vor dem endgültigen Speichern. Bietet drei Darstellungsmodi (flache Tabelle,
+ * nach Firmen gruppierte Ansicht, Kachelraster über `ContactCardGrid.tsx`), Live-Suche, Sortierung,
+ * Bulk-Bereinigungsaktionen (Datei-Duplikate überspringen, Outlook-Treffer mergen, Junk abwählen,
+ * Sammelkategorien und Landesvorwahl nachrüsten), einen Detail-Editor (`EditDrawer.tsx`) sowie die
+ * Smart-Merge-Vorschau (`MergePreviewModal.tsx`).
+ * Wichtigkeit: Verhindert fehlerhafte oder doppelte Kontakte im produktiven Outlook-Adressbuch durch
+ * klare visuelle Warn-, Duplikat- und Vorschau-Werkzeuge.
+ * Zusammenhänge: Wird von `App.tsx` gesteuert, bindet `ContactCardGrid.tsx`, `EditDrawer.tsx` und
+ * `MergePreviewModal.tsx` ein, nutzt `groupContactsByCompany`/`isJunkContact` aus `@kontakt-import/shared`
+ * sowie Übersetzungen aus `i18n.ts`.
+ */
+
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -30,30 +45,59 @@ import { ContactCardGrid } from './ContactCardGrid';
 import { EditDrawer } from './EditDrawer';
 import { MergePreviewModal } from './MergePreviewModal';
 
+/** Darstellungsmodus der Kontaktliste in Schritt 2 (`table`, `company` oder `cards`). */
 type ViewMode = 'table' | 'company' | 'cards';
+/** Aktives Sortierkriterium für die gefilterte Kontaktliste. */
 type SortMode = 'default' | 'nameAsc' | 'companyAsc' | 'statusFirst';
 
+/**
+ * Eingabe-Props für `ReviewStep`.
+ * Stellt Kontaktliste, Outlook-Bestandsdaten und alle Bearbeitungs-/Bulk-Callbacks aus `App.tsx` bereit.
+ */
 interface ReviewStepProps {
+  /** Alle aktuell im Importassistenten geladenen Kontakte. */
   contacts: Contact[];
+  /** Vorab geladene Bestandskontakte aus Outlook bzw. Demo-Konto für den Duplikat- und Merge-Vergleich. */
   outlookContacts: OutlookExistingContact[];
+  /** Aktive Benutzeroberflächen-Sprache (`de` oder `en`). */
   language: Language;
+  /** Standard-Landesvorwahl (z. B. `+49`), die beim Nachformatieren lokaler Nummern ergänzt wird. */
   defaultCountryCode: string;
+  /** Kennzeichnet einen laufenden Live-Abgleich mit den Outlook-Bestandskontakten. */
   isCheckingOutlook: boolean;
+  /** Übernimmt Änderungen an einem einzelnen Kontakt aus dem `EditDrawer`. */
   onUpdateContact: (updated: Contact) => void;
+  /** Entfernt einen einzelnen Kontakt anhand seiner ID aus dem Import. */
   onDeleteContact: (id: string) => void;
+  /** Schaltet das Auswahl-Häkchen eines einzelnen Kontakts um. */
   onToggleSelect: (id: string) => void;
+  /** Aktiviert oder deaktiviert die Auswahl aller Kontakte auf einmal. */
   onToggleSelectAll: (selected: boolean) => void;
+  /** Ändert die Duplikat-Strategie (`skip`, `update`, `create`) für einen Kontakt. */
   onChangeDuplicateAction: (id: string, action: DuplicateAction) => void;
+  /** Setzt alle erkannten Datei-Duplikate per Klick auf `skip`. */
   onBulkSkipFileDuplicates: () => void;
+  /** Setzt alle erkannten Outlook-Duplikate per Klick auf Smart-Merge (`update`). */
   onBulkMergeOutlookDuplicates: () => void;
+  /** Wählt mutmaßliche Junk-/Systemadressen (z. B. `noreply@`) automatisch ab. */
   onBulkDeselectJunk: () => void;
+  /** Fügt allen aktuell ausgewählten Kontakten eine Kategorie hinzu. */
   onBulkAddCategory: (category: string) => void;
+  /** Ändert die Standard-Landesvorwahl und formatiert lokale Telefonnummern neu. */
   onChangeDefaultCountryCode: (code: string) => void;
+  /** Führt einen frischen Abgleich der Importkontakte gegen das verbundene Outlook-Konto durch. */
   onCheckOutlookDuplicates: () => Promise<void>;
+  /** Navigiert zurück zu Schritt 1, um weitere Dateien oder Texte hinzuzufügen. */
   onAddMoreFiles: () => void;
+  /** Wechselt zu Schritt 3 (Speichern / Exportieren). */
   onContinueToSave: () => void;
 }
 
+/**
+ * Schritt-2-Komponente zur Prüfung, Bereinigung, Sortierung und Einzelbearbeitung importierter Kontakte.
+ * @param props Kontaktbestand, Outlook-Vergleichsdaten und Steuerungs-Callbacks aus `App.tsx`.
+ * @returns Vollständige Review-Oberfläche inklusive Detail-Drawer und Merge-Vorschau-Modal.
+ */
 export function ReviewStep({
   contacts,
   outlookContacts,
@@ -74,51 +118,73 @@ export function ReviewStep({
   onAddMoreFiles,
   onContinueToSave,
 }: ReviewStepProps) {
+  // Lokalisierte Texte für die Prüfansicht laden
   const t = translations[language].review;
+  // Suchtext zur Echtzeitfilterung über Name, Firma, E-Mail, Telefon, Quelle und Kategorien
   const [search, setSearch] = useState('');
+  // Aktiver Anzeigemodus (Tabelle, Firmengruppen oder Kacheln)
   const [viewMode, setViewMode] = useState<ViewMode>('table');
+  // Aktuelle Sortierreihenfolge der Kontaktliste
   const [sortMode, setSortMode] = useState<SortMode>('default');
+  // Eingabewert für die Sammelkategorie-Zuweisung
   const [bulkCat, setBulkCat] = useState('');
+  // Aktuell im `EditDrawer` geöffneter Kontakt oder `null`
   const [editing, setEditing] = useState<Contact | null>(null);
+  // Paar aus Import- und Outlook-Kontakt für das `MergePreviewModal` oder `null`
   const [mergeTarget, setMergeTarget] = useState<{
     incoming: Contact;
     existing: OutlookExistingContact;
   } | null>(null);
 
+  // Indiziert vorhandene Outlook-Kontakte per ID für O(1)-Zugriff bei Duplikat-Buttons und Merge-Vorschau
   const outlookById = useMemo(
+    // Ordnet jedem Outlook-Bestandskontakt seine eindeutige ID als Map-Eintrag zu
     () => new Map(outlookContacts.map((oc) => [oc.id, oc])),
     [outlookContacts],
   );
 
+  // Aggregiert Kennzahlen für die Statistik-Karten und Bulk-Aktionen in einem Durchlauf
   const stats = useMemo(() => {
     let selected = 0;
     let warnings = 0;
     let fileDupes = 0;
     let outlookDupes = 0;
     let junkCount = 0;
+    // Zählt Auswahlstatus, Warnungen, Duplikatquellen und erkannten Junk über alle Kontakte
     for (const c of contacts) {
+      // Ausgewählte Kontakte mitzählen
       if (c.selected) selected++;
+      // Kontakte mit Validierungswarnungen erfassen
       if (c.warnings.length > 0) warnings++;
+      // Duplikate innerhalb der importierten Dateien zählen
       if (c.duplicate?.source === 'file') fileDupes++;
+      // Duplikate gegen bereits vorhandene Outlook-Kontakte zählen
       if (c.duplicate?.source === 'outlook') outlookDupes++;
+      // Noch ausgewählte Junk-/Sammelkontakte für den Bereinigungs-Button zählen
       if (c.selected && isJunkContact(c)) junkCount++;
     }
     return { total: contacts.length, selected, warnings, fileDupes, outlookDupes, junkCount };
   }, [contacts]);
 
+  // Filtert nach Suchbegriff und sortiert eine flache Arbeitskopie gemäß gewähltem SortMode
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    // Suchfilter anwenden oder flache Kopie aller Kontakte anlegen, damit .sort() nicht den State mutiert
     const list = q
       ? contacts.filter((c) => {
+          // Alle durchsuchbaren Textfelder inklusive E-Mails, Telefonnummern und Kategorien bündeln
           const hay = [
             c.displayName,
             c.company,
             c.jobTitle,
             c.sourceFile,
+            // E-Mail-Adressen für die Volltextsuche extrahieren
             ...c.emails.map((e) => e.address),
+            // Telefonnummern für die Volltextsuche extrahieren
             ...c.phones.map((p) => p.number),
             ...c.categories,
           ]
+            // Leere Felder vor dem Zusammenfügen herausfiltern
             .filter(Boolean)
             .join(' ')
             .toLowerCase();
@@ -126,13 +192,16 @@ export function ReviewStep({
         })
       : [...contacts];
 
+    // Gewünschte Sortierung auf die gefilterte Liste anwenden
     if (sortMode === 'nameAsc') {
       list.sort((a, b) =>
         (a.lastName || a.displayName).localeCompare(b.lastName || b.displayName, 'de'),
       );
     } else if (sortMode === 'companyAsc') {
+      // Kontakte ohne Firma mit 'zzz' ans Ende der alphabetischen Liste sortieren
       list.sort((a, b) => (a.company || 'zzz').localeCompare(b.company || 'zzz', 'de'));
     } else if (sortMode === 'statusFirst') {
+      /** Bewertet einen Kontakt nach Prüfpriorität: Duplikate (0) vor Warnungen (1) vor fehlerfrei (2). */
       const score = (c: Contact) => (c.duplicate ? 0 : c.warnings.length > 0 ? 1 : 2);
       list.sort((a, b) => score(a) - score(b));
     }
@@ -140,21 +209,35 @@ export function ReviewStep({
     return list;
   }, [contacts, search, sortMode]);
 
+  // Gruppiert Kontakte nur dann nach Unternehmen, wenn die Firmenansicht tatsächlich aktiv ist
   const groups = useMemo(
     () => (viewMode === 'company' ? groupContactsByCompany(filtered, t.noCompany) : []),
     [filtered, viewMode, t.noCompany],
   );
 
+  // Kennzeichnet, ob der „Alle auswählen“-Kopfhaken aktiv dargestellt werden soll
   const allSelected = contacts.length > 0 && stats.selected === contacts.length;
 
+  /**
+   * Öffnet das Smart-Merge-Vorschaufenster für einen Kontakt, sofern ein zugehöriges
+   * Outlook-Duplikat im geladenen Bestand (`outlookById`) existiert.
+   * @param c Importierter Kontakt mit erkanntem Outlook-Duplikat.
+   */
   const openMergePreview = (c: Contact) => {
+    // Nur bei echten Outlook-Duplikaten existiert ein Vergleichskontakt in Outlook
     if (!c.duplicate || c.duplicate.source !== 'outlook') return;
     const existing = outlookById.get(c.duplicate.matchedId);
+    // Vorschau nur öffnen, wenn der gematchte Datensatz geladen ist
     if (existing) {
       setMergeTarget({ incoming: c, existing });
     }
   };
 
+  /**
+   * Rendert eine einzelne Kontaktzeile sowohl für die flache Tabelle als auch innerhalb der Firmengruppen.
+   * @param c Darzustellender Kontakt.
+   * @returns JSX-Tabellenzeile `<tr>` mit Auswahl-, Kontakt-, Status- und Aktionsspalten.
+   */
   const renderRow = (c: Contact) => (
     <tr
       key={c.id}
@@ -176,6 +259,7 @@ export function ReviewStep({
           {c.title ? `${c.title} ` : ''}
           {c.displayName}
         </div>
+        {/* Optionale Berufsbezeichnung und Abteilung als Unterzeile einblenden */}
         {c.jobTitle && (
           <div className="text-xs text-slate-500 dark:text-slate-400">
             {c.jobTitle}
@@ -187,8 +271,10 @@ export function ReviewStep({
 
       <td className="px-4 py-3 align-top text-sm text-slate-700 dark:text-slate-300">
         {c.company || <span className="text-slate-400">—</span>}
+        {/* PLZ und Ort der ersten Adresse als Zusatzinfo unter dem Firmennamen anzeigen */}
         {c.addresses[0]?.city && (
           <div className="text-xs text-slate-400">
+            {/* Leere Adressbestandteile herausfiltern und PLZ/Ort mit Leerzeichen verbinden */}
             {[c.addresses[0].postalCode, c.addresses[0].city].filter(Boolean).join(' ')}
           </div>
         )}
@@ -196,12 +282,14 @@ export function ReviewStep({
 
       <td className="px-4 py-3 align-top text-xs">
         <div className="space-y-1">
+          {/* Alle E-Mail-Adressen des Kontakts untereinander rendern */}
           {c.emails.map((e, i) => (
             <div key={i} className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
               <Mail className="h-3 w-3 shrink-0 text-slate-400" />
               <span className="truncate">{e.address}</span>
             </div>
           ))}
+          {/* Alle Telefonnummern des Kontakts untereinander rendern */}
           {c.phones.map((p, i) => (
             <div key={i} className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
               <Phone className="h-3 w-3 shrink-0 text-slate-400" />
@@ -213,6 +301,7 @@ export function ReviewStep({
 
       <td className="px-4 py-3 align-top">
         <div className="flex flex-col gap-1.5">
+          {/* Statusspalte verzweigt in Duplikat-Steuerung, Warnhinweis oder Bereit-Badge */}
           {c.duplicate ? (
             <>
               <span
@@ -232,11 +321,13 @@ export function ReviewStep({
                   className="w-fit rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                 >
                   <option value="skip">{t.actionSkip}</option>
+                  {/* Aktualisieren steht nur zur Verfügung, wenn der Treffer aus Outlook stammt */}
                   {c.duplicate.source === 'outlook' && (
                     <option value="update">{t.actionUpdate}</option>
                   )}
                   <option value="create">{t.actionCreate}</option>
                 </select>
+                {/* Vorschau-Button nur anzeigen, wenn ein Outlook-Duplikat samt Vergleichsdaten vorliegt */}
                 {c.duplicate.source === 'outlook' && outlookById.has(c.duplicate.matchedId) && (
                   <button
                     type="button"
@@ -288,7 +379,7 @@ export function ReviewStep({
 
   return (
     <div className="mx-auto max-w-6xl space-y-5">
-      {/* Top Row */}
+      {/* Kopfzeile mit Titel und Navigations-/Abgleichsschaltflächen */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h2 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
           {t.title}
@@ -323,8 +414,9 @@ export function ReviewStep({
         </div>
       </div>
 
-      {/* Stats Cards */}
+      {/* Statistik-Karten */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        {/* Durchläuft die fünf Kennzahlen für die kompakte Statusübersicht */}
         {[
           { label: t.statsTotal, value: stats.total, color: 'text-slate-900 dark:text-slate-100' },
           { label: t.statsSelected, value: stats.selected, color: 'text-[#0078d4] dark:text-[#4cc2ff]' },
@@ -342,7 +434,7 @@ export function ReviewStep({
         ))}
       </div>
 
-      {/* Bulk Action & Cleanup Bar */}
+      {/* Leiste für Sammelaktionen, Vorwahl-Ergänzung und Sammelkategorien */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-400">
@@ -350,6 +442,7 @@ export function ReviewStep({
             {t.bulkTitle}
           </span>
 
+          {/* Schnellaktion für Datei-Duplikate nur einblenden, wenn solche erkannt wurden */}
           {stats.fileDupes > 0 && (
             <button
               type="button"
@@ -360,6 +453,7 @@ export function ReviewStep({
             </button>
           )}
 
+          {/* Schnellaktion für Smart-Merge nur einblenden, wenn Outlook-Duplikate vorliegen */}
           {stats.outlookDupes > 0 && (
             <button
               type="button"
@@ -370,6 +464,7 @@ export function ReviewStep({
             </button>
           )}
 
+          {/* Junk-Abwahl-Schaltfläche nur einblenden, solange noch Junk-Kontakte markiert sind */}
           {stats.junkCount > 0 && (
             <button
               type="button"
@@ -420,7 +515,7 @@ export function ReviewStep({
         </div>
       </div>
 
-      {/* Search, Sort & 3-Mode View Switcher */}
+      {/* Suche, Sortierung & 3-Modus-Ansichtsschalter */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative min-w-[240px] flex-1">
           <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
@@ -488,7 +583,7 @@ export function ReviewStep({
         </div>
       </div>
 
-      {/* Content Views */}
+      {/* Inhaltsansicht je nach Suchtreffern und ausgewähltem ViewMode */}
       {filtered.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-[#1e222a]">
           {t.empty}
@@ -505,9 +600,10 @@ export function ReviewStep({
         />
       ) : viewMode === 'company' ? (
         <div className="space-y-4">
-          {groups.map((group) => (
+          {/* Durchläuft alle gebildeten Unternehmensgruppen mit eigener Untertabelle */}
+          {groups.map((group, idx) => (
             <div
-              key={group.company}
+              key={`${group.company}-${idx}`}
               className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]"
             >
               <div className="flex items-center justify-between bg-slate-50 px-4 py-2.5 dark:bg-slate-800/60">
@@ -521,6 +617,7 @@ export function ReviewStep({
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left">
+                  {/* Rendert jede Kontaktzeile innerhalb der jeweiligen Unternehmensgruppe */}
                   <tbody>{group.contacts.map(renderRow)}</tbody>
                 </table>
               </div>
@@ -548,12 +645,14 @@ export function ReviewStep({
                   <th className="px-4 py-3 text-right">{t.colActions}</th>
                 </tr>
               </thead>
+              {/* Rendert alle gefilterten Kontakte als flache Tabellenzeilen */}
               <tbody>{filtered.map(renderRow)}</tbody>
             </table>
           </div>
         </div>
       )}
 
+      {/* Seitlichen Bearbeitungs-Drawer einblenden, sobald ein Kontakt zum Editieren gewählt wurde */}
       {editing && (
         <EditDrawer
           contact={editing}
@@ -566,6 +665,7 @@ export function ReviewStep({
         />
       )}
 
+      {/* Smart-Merge-Vorschaumodal öffnen, wenn ein Outlook-Vergleichspaar ausgewählt ist */}
       {mergeTarget && (
         <MergePreviewModal
           incoming={mergeTarget.incoming}

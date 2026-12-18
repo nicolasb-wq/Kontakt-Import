@@ -1,3 +1,15 @@
+/**
+ * @file Header.tsx
+ * @description Obere Navigations- und Statusleiste des 3-Schritt-Importassistenten (`App.tsx`).
+ * Zeigt Anwendungstitel und Version, die 3-Schritt-Fortschrittsanzeige (Hochladen, Prüfen, Speichern),
+ * den Update-Status (sauber getrennt zwischen automatischem Hintergrund-Download und fertiger
+ * Direktinstallation), Verlauf/Backup-Zugriff, Outlook-Verbindungsstatus, Sprach- und Dark-Mode-Schalter.
+ * Wichtigkeit: Bildet die persistente Steuerzentrale über alle Assistentenschritte hinweg und sperrt
+ * nachfolgende Schritte zuverlässig, solange noch keine Kontakte geladen wurden.
+ * Zusammenhänge: Wird direkt von `App.tsx` gerendert, nutzt Übersetzungen aus `i18n.ts` sowie
+ * Sitzungstypen (`MicrosoftSession`) aus `services/graphClient.ts`.
+ */
+
 import {
   BookUser,
   Check,
@@ -15,34 +27,70 @@ import {
 import { translations, type Language } from '../i18n';
 import type { MicrosoftSession } from '../services/graphClient';
 
+/** Gültige Schrittnummern im 3-Schritt-Importassistenten (`1` = Upload, `2` = Prüfung, `3` = Speichern). */
 export type WizardStep = 1 | 2 | 3;
 
+/**
+ * Status-Objekt für die Update-Anzeige in der Kopfzeile.
+ * Wird durch `App.tsx` aus IPC-Update-Events (`onUpdateStatus`) oder manuellen Checks befüllt.
+ */
 export interface HeaderUpdateState {
+  /** Aktueller Lebenszyklus-Status des Updaters (z. B. `checking`, `available`, `downloading`, `downloaded`, `up-to-date`). */
   status: string;
+  /** Neue verfügbare Zielversion, falls ermittelt. */
   version?: string;
+  /** Aktuell laufende Anwendungsversion als Vergleichswert. */
   currentVersion?: string;
+  /** Lokalisierte Status- oder Fortschrittsmeldung für Tooltip und Button-Text. */
   message?: string;
+  /** `true` bei Source-Updates oder fertig geladenem electron-updater-Paket; `false` während Background-Download. */
+  canInstallDirect?: boolean;
 }
 
+/**
+ * Eingabe-Props für die `Header`-Komponente.
+ * Übergibt Navigationszustand, UI-Einstellungen, Outlook-Sitzung, Verlaufszähler und Update-Callbacks aus `App.tsx`.
+ */
 interface HeaderProps {
+  /** Aktuell aktiver Schritt im Assistenten (1–3). */
   step: WizardStep;
+  /** Callback zum Wechseln auf einen freigeschalteten Schritt. */
   onSelectStep: (step: WizardStep) => void;
+  /** Kennzeichnet, ob bereits mindestens ein Kontakt geladen ist (schaltet Schritt 2 & 3 frei). */
   hasContacts: boolean;
+  /** Aktive UI-Sprache (`de` oder `en`). */
   language: Language;
+  /** Schaltet zwischen deutscher und englischer Oberfläche um. */
   onToggleLanguage: () => void;
+  /** Aktueller Zustand des dunklen Farbschemas. */
   darkMode: boolean;
+  /** Schaltet den Dark Mode um. */
   onToggleDarkMode: () => void;
+  /** Aktive Outlook-/E-Mail-/Demo-Sitzung oder `null`, falls nicht angemeldet. */
   session: MicrosoftSession | null;
+  /** Öffnet das Anmeldemodal (`OutlookConnectModal`). */
   onOpenConnectModal: () => void;
+  /** Trennt die aktuelle Sitzung und setzt Outlook-Abgleichsdaten zurück. */
   onDisconnect: () => void;
+  /** Anzahl gespeicherter Synchronisationsläufe im Verlauf für das Badge. */
   historyCount: number;
+  /** Öffnet den Verlaufs- und Backup-Dialog (`HistoryModal`). */
   onOpenHistory: () => void;
+  /** Angezeigte Versionsnummer der Anwendung (z. B. aus Electron `getAppVersion`). */
   appVersion: string;
+  /** Optionaler Status des integrierten Auto-Updaters. */
   updateState?: HeaderUpdateState | null;
+  /** Startet eine manuelle Suche nach App-Updates. */
   onCheckUpdates: () => void;
+  /** Optionaler Callback zur sofortigen Installation eines fertigen Updates. */
   onInstallUpdate?: () => void;
 }
 
+/**
+ * Obere Navigationsleiste mit Schrittanzeige, Update-Button, Sitzungsstatus und Theme-Schaltern.
+ * @param props Steuerungs- und Anzeigedaten aus `App.tsx`.
+ * @returns Gerenderte sticky `<header>`-Leiste der Anwendung.
+ */
 export function Header({
   step,
   onSelectStep,
@@ -61,26 +109,36 @@ export function Header({
   onCheckUpdates,
   onInstallUpdate,
 }: HeaderProps) {
+  // Sprachabhängige Textbausteine für Header-Elemente und Schrittbezeichnungen laden
   const t = translations[language];
 
+  // Schrittdefinitionen inklusive Aktivierungsregel: Prüfen und Speichern erst mit Kontakten freigeben
   const steps: Array<{ id: WizardStep; label: string; enabled: boolean }> = [
     { id: 1, label: t.steps.upload, enabled: true },
     { id: 2, label: t.steps.review, enabled: hasContacts },
     { id: 3, label: t.steps.save, enabled: hasContacts },
   ];
 
+  // Im gepackten Modus erst nach 'downloaded' installieren, im Source-/npx-Modus bereits bei 'available' mit canInstallDirect
   const isUpdateReady =
-    updateState?.status === 'available' || updateState?.status === 'downloaded';
-  const isUpdating =
+    updateState?.status === 'downloaded' ||
+    (updateState?.status === 'available' && updateState.canInstallDirect !== false);
+  // Laufender Download wird erkannt, wenn explizit 'downloading' gemeldet wird oder Electron noch kein fertiges Paket hat
+  const isDownloadingUpdate =
     updateState?.status === 'downloading' ||
+    (updateState?.status === 'available' && updateState.canInstallDirect === false);
+  // Zusammengefasstes Flag für alle aktiven Update-Zwischenzustände (Laden, Installieren, Neustart)
+  const isUpdating =
+    isDownloadingUpdate ||
     updateState?.status === 'installing' ||
     updateState?.status === 'restarting';
+  // Kennzeichnet eine gerade laufende manuelle oder automatische Update-Suche
   const isCheckingUpdate = updateState?.status === 'checking';
 
   return (
     <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800 dark:bg-[#1e222a]/90">
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-3.5">
-        {/* Brand */}
+        {/* Marke & Version */}
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#0078d4] text-white shadow-sm">
             <BookUser className="h-5 w-5" />
@@ -98,10 +156,13 @@ export function Header({
           </div>
         </div>
 
-        {/* 3-Step Fluent Stepper */}
+        {/* 3-Schritt-Assistent */}
         <nav className="hidden items-center gap-1 rounded-xl bg-slate-100 p-1 md:flex dark:bg-slate-800/80">
+          {/* Durchläuft die drei Assistentenschritte und hebt den aktuellen bzw. erledigten Status hervor */}
           {steps.map((s) => {
+            // Aktiver Tab entspricht dem aktuellen Wizard-Schritt
             const active = step === s.id;
+            // Bereits abgeschlossene Schritte liegen vor dem aktuellen Schritt
             const completed = step > s.id;
             return (
               <button
@@ -119,6 +180,7 @@ export function Header({
                         : 'cursor-not-allowed text-slate-400 dark:text-slate-500'
                 }`}
               >
+                {/* Zeigt ein Häkchen bei bereits durchlaufenen vorherigen Schritten */}
                 {completed && <CheckCircle2 className="h-3.5 w-3.5" />}
                 <span>{s.label}</span>
               </button>
@@ -126,8 +188,9 @@ export function Header({
           })}
         </nav>
 
-        {/* Right Controls */}
+        {/* Rechte Bedienelemente */}
         <div className="flex items-center gap-2">
+          {/* Update-Steuerung: entweder Direktinstallation anbieten, Fortschritt anzeigen oder Suchbutton rendern */}
           {isUpdateReady && onInstallUpdate ? (
             <button
               type="button"
@@ -146,7 +209,12 @@ export function Header({
               className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300"
             >
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>{t.header.updatingNow}</span>
+              <span>
+                {/* Unterscheidet Download-Phase vom eigentlichen Installations- und Neustartvorgang */}
+                {isDownloadingUpdate
+                  ? updateState?.message || t.header.updateDownloading
+                  : t.header.updatingNow}
+              </span>
             </span>
           ) : (
             <button
@@ -156,6 +224,7 @@ export function Header({
               title={updateState?.message || t.header.checkUpdates}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             >
+              {/* Wählt passendes Icon für Suche, aktuellen Stand oder Standard-Prüfaktion */}
               {isCheckingUpdate ? (
                 <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#0078d4] dark:text-[#4cc2ff]" />
               ) : updateState?.status === 'up-to-date' ? (
@@ -164,6 +233,7 @@ export function Header({
                 <RefreshCw className="h-3.5 w-3.5 text-[#0078d4] dark:text-[#4cc2ff]" />
               )}
               <span className="hidden lg:inline">
+                {/* Passenden Beschriftungstext für den aktuellen Update-Prüfstatus wählen */}
                 {isCheckingUpdate
                   ? t.header.checkingUpdates
                   : updateState?.status === 'up-to-date'
@@ -180,6 +250,7 @@ export function Header({
           >
             <History className="h-3.5 w-3.5 text-[#0078d4] dark:text-[#4cc2ff]" />
             <span className="hidden sm:inline">{t.header.historyButton}</span>
+            {/* Zeigt die Anzahl vorhandener Import-Einträge als kompaktes Zähler-Badge an */}
             {historyCount > 0 && (
               <span className="rounded-full bg-[#0078d4]/15 px-1.5 py-0.2 text-[10px] font-semibold text-[#0078d4] dark:bg-[#4cc2ff]/20 dark:text-[#4cc2ff]">
                 {historyCount}
@@ -187,10 +258,12 @@ export function Header({
             )}
           </button>
 
+          {/* Zeigt bei aktiver Sitzung Konto/Modus mit Abmeldebutton, sonst den Anmeldebutton */}
           {session ? (
             <div className="hidden items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs text-emerald-800 sm:flex dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300">
               <span className="h-2 w-2 rounded-full bg-emerald-500" />
               <span className="max-w-[160px] truncate font-medium">
+                {/* Formatiert den Kontonamen abhängig vom Sitzungsmodus (Demo, lokales Outlook oder Graph/SMTP) */}
                 {session.mode === 'demo'
                   ? t.header.demoMode
                   : session.mode === 'local-outlook'
@@ -221,7 +294,7 @@ export function Header({
             type="button"
             onClick={onToggleLanguage}
             className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-            title="Sprache wechseln / Switch language"
+            title={t.header.toggleLanguageTitle}
           >
             <Globe className="h-3.5 w-3.5" />
             <span>{language.toUpperCase()}</span>
@@ -231,8 +304,9 @@ export function Header({
             type="button"
             onClick={onToggleDarkMode}
             className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-            title="Hell / Dunkel"
+            title={t.header.toggleThemeTitle}
           >
+            {/* Wechselt das Theme-Symbol passend zum aktuell aktiven Erscheinungsbild */}
             {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
         </div>

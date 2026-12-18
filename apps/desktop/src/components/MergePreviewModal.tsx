@@ -1,3 +1,15 @@
+/**
+ * @file MergePreviewModal.tsx
+ * @description Modaler Vorschaudialog zum Vergleichen eines neu importierten Kontakts mit einem
+ * bereits vorhandenen Outlook-Bestandskontakt (Smart-Merge in Schritt 2).
+ * Wichtigkeit: Macht vor dem eigentlichen Speichervorgang transparent sichtbar, welche Felder
+ * ergänzt (`add`), aktualisiert (`update`) oder unverändert erhalten (`keep`) werden, um
+ * versehentliches Überschreiben wichtiger Bestandsdaten zu verhindern.
+ * Zusammenhänge: Wird aus `ReviewStep.tsx` (Tabellen-/Gruppenansicht und `ContactCardGrid.tsx`)
+ * geöffnet, bezieht Texte aus `i18n.ts` und nutzt die Merge-Berechnung `mergeContactWithOutlook`
+ * aus `@kontakt-import/shared`.
+ */
+
 import { GitMerge, X } from 'lucide-react';
 import {
   mergeContactWithOutlook,
@@ -6,20 +18,36 @@ import {
 } from '@kontakt-import/shared';
 import { translations, type Language } from '../i18n';
 
+/**
+ * Eingabe-Props für das `MergePreviewModal`.
+ * Übergibt den neu eingelesenen Kontakt, den erkannten Outlook-Treffer und die Schließ-Funktion.
+ */
 interface MergePreviewModalProps {
+  /** Neu eingelesener Kontakt aus den Importquellen. */
   incoming: Contact;
+  /** Zugehöriger bereits existierender Kontakt aus Outlook oder Demo-Bestand. */
   existing: OutlookExistingContact;
+  /** Aktive Sprache der Benutzeroberfläche (`de` oder `en`). */
   language: Language;
+  /** Callback zum Schließen des Vorschaufensters. */
   onClose: () => void;
 }
 
+/**
+ * Zeigt eine feldweise Gegenüberstellung („Vorher“ vs. „Nachher“) der Smart-Merge-Logik an.
+ * Berechnet die Abweichungen einmalig über `mergeContactWithOutlook` ohne Änderungen am Originalzustand.
+ * @param props Enthält eingehenden Kontakt, Outlook-Bestandskontakt, Sprache und Close-Handler.
+ * @returns Modales Overlay mit Feldvergleichstabelle.
+ */
 export function MergePreviewModal({
   incoming,
   existing,
   language,
   onClose,
 }: MergePreviewModalProps) {
+  // Übersetzungsblock für den Merge-Vorschau-Dialog laden
   const t = translations[language].mergeModal;
+  // Feldweise Merge-Differenzen zwischen Bestandskontakt und Importkontakt berechnen
   const { diffs } = mergeContactWithOutlook(incoming, existing);
 
   return (
@@ -57,6 +85,7 @@ export function MergePreviewModal({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {/* Durchläuft alle berechneten Feld-Differenzen und visualisiert Ergänzung, Änderung oder Beibehaltung */}
               {diffs.map((d) => (
                 <tr key={d.field}>
                   <td className="py-2.5 pr-3 font-medium text-slate-800 dark:text-slate-200">
@@ -78,6 +107,7 @@ export function MergePreviewModal({
                             : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
                       }`}
                     >
+                      {/* Wählt das passende Status-Label je nach erkannter Merge-Aktion */}
                       {d.action === 'add'
                         ? t.badgeAdd
                         : d.action === 'update'

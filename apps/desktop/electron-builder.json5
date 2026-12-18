@@ -6,7 +6,7 @@
     output: '../../release',
     buildResources: 'build',
   },
-  files: ['dist/**/*', 'dist-electron/**/*'],
+  files: ['dist/**/*', 'dist-electron/**/*', 'build/icon.png'],
   win: {
     icon: 'build/icon.ico',
     signAndEditExecutable: true,

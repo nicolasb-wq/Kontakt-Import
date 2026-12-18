@@ -1,7 +1,21 @@
+/**
+ * @file EditDrawer.tsx
+ * @description Seitliches Bearbeitungs-Panel (Slide-Over-Drawer) zum detaillierten Korrigieren
+ * einzelner Kontakte in Schritt 2 (`ReviewStep.tsx`), inklusive Name, Organisation, E-Mails,
+ * Telefonnummern, vollständiger Adressen (inkl. Bundesland), Geburtstag, Bild-URL und Kategorien.
+ * Wichtigkeit: Arbeitet auf einer tiefen Arbeitskopie (`structuredClone`), sodass Abbrüche keine
+ * ungespeicherten Mutationen hinterlassen, und führt beim Speichern Normalisierung, Deduplizierung
+ * sowie erneute Kontaktvalidierung durch.
+ * Zusammenhänge: Wird von `ReviewStep.tsx` geöffnet, meldet Änderungen an `App.tsx` zurück,
+ * nutzt Übersetzungen aus `i18n.ts` und Validierungs-/Normalisierungshelfer aus `@kontakt-import/shared`.
+ */
+
 import { useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import {
   computeDisplayName,
+  normalizeBirthday,
+  normalizePhone,
   validateContact,
   type AddressType,
   type Contact,
@@ -9,47 +23,142 @@ import {
 } from '@kontakt-import/shared';
 import { translations, type Language } from '../i18n';
 
+/**
+ * Eingabe-Props für den `EditDrawer`.
+ * Übergibt den ausgewählten Kontakt sowie Callbacks zum Schließen oder Übernehmen.
+ */
 interface EditDrawerProps {
+  /** Zu bearbeitender Kontakt (wird intern geklont, um das Original nicht direkt zu mutieren). */
   contact: Contact;
+  /** Aktive Benutzeroberflächen-Sprache (`de` oder `en`). */
   language: Language;
+  /** Callback zum Verwerfen der Änderungen und Schließen des Drawers. */
   onClose: () => void;
+  /** Callback zum Zurückschreiben des bereinigten und neu validierten Kontakts. */
   onSave: (updated: Contact) => void;
 }
 
+/**
+ * Seitlicher Editor zum manuellen Bearbeiten und Normalisieren aller Felder eines Kontakts.
+ * @param props Ursprungskontakt, UI-Sprache sowie `onClose`- und `onSave`-Handler.
+ * @returns Vollhoher Slide-Over-Formulardialog über das rechte Fensterende.
+ */
 export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerProps) {
+  // Lokalisierte Formularbeschriftungen für alle Kontaktabschnitte laden
   const t = translations[language].drawer;
+  // Unabhängige tiefe Kopie anlegen, damit Änderungen erst beim Speichern wirksam werden
   const [draft, setDraft] = useState<Contact>(() => structuredClone(contact));
+  // Kommagetrennte Textdarstellung der Kategorien für bequeme Einzelzeileneingabe
   const [categoriesText, setCategoriesText] = useState(contact.categories.join(', '));
 
+  /**
+   * Bereinigt, normalisiert und dedupliziert alle Formulareingaben vor dem Übernehmen in die Kontaktliste.
+   * Aktualisiert zudem `displayName` und berechnet die Warnungen via `validateContact` neu.
+   * @param e Submit-Ereignis des Kontaktformulars.
+   */
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanedEmails = draft.emails.filter((em) => em.address.trim());
-    const cleanedPhones = draft.phones.filter((ph) => ph.number.trim());
-    const cleanedAddresses = draft.addresses.filter(
-      (a) => a.street?.trim() || a.postalCode?.trim() || a.city?.trim() || a.country?.trim(),
-    );
+
+    // E-Mails trimmen und case-insensitiv deduplizieren
+    const seenEmails = new Set<string>();
+    // Jede E-Mail-Adresse von Leerzeichen befreien
+    const cleanedEmails = draft.emails
+      .map((em) => ({ ...em, address: em.address.trim() }))
+      // Leere Adressen sowie bereits gesehene E-Mail-Duplikate herausfiltern
+      .filter((em) => {
+        // Leere Eingabezeilen verwerfen
+        if (!em.address) return false;
+        const key = em.address.toLowerCase();
+        // Doppelte Adresse unabhängig von Groß-/Kleinschreibung überspringen
+        if (seenEmails.has(key)) return false;
+        seenEmails.add(key);
+        return true;
+      });
+
+    // Telefonnummern bereinigen, normalisieren und doppelt vorhandene Einträge entfernen
+    const seenPhones = new Set<string>();
+    // Jede Telefonnummer über den Shared-Normalisierer vereinheitlichen
+    const cleanedPhones = draft.phones
+      .map((ph) => ({ ...ph, number: normalizePhone(ph.number.trim()) }))
+      // Leere oder nach Normalisierung identische Nummern herausfiltern
+      .filter((ph) => {
+        // Leere Nummernzeilen verwerfen
+        if (!ph.number) return false;
+        // Identische normalisierte Rufnummern deduplizieren
+        if (seenPhones.has(ph.number)) return false;
+        seenPhones.add(ph.number);
+        return true;
+      });
+
+    // Adressfelder trimmen (inklusive Bundesland `state`) und komplett leere Blöcke verwerfen
+    const cleanedAddresses = draft.addresses
+      // Einzelne Felder jeder Adresse trimmen und leere Strings zu `undefined` normalisieren
+      .map((a) => ({
+        ...a,
+        street: a.street?.trim() || undefined,
+        postalCode: a.postalCode?.trim() || undefined,
+        city: a.city?.trim() || undefined,
+        state: a.state?.trim() || undefined,
+        country: a.country?.trim() || undefined,
+      }))
+      // Nur Adressblöcke behalten, in denen mindestens ein Feld gefüllt ist
+      .filter((a) => a.street || a.postalCode || a.city || a.state || a.country);
+
+    // Kategorien anhand Komma trennen, trimmen und case-insensitiv deduplizieren
+    const seenCats = new Set<string>();
     const categories = categoriesText
       .split(',')
+      // Leerzeichen um jedes Kategorie-Tag entfernen
       .map((c) => c.trim())
-      .filter(Boolean);
+      // Leere Einträge und doppelte Kategorien herausfiltern
+      .filter((c) => {
+        // Leere Segmente ignorieren
+        if (!c) return false;
+        const key = c.toLowerCase();
+        // Doppelte Kategorie unabhängig von Groß-/Kleinschreibung überspringen
+        if (seenCats.has(key)) return false;
+        seenCats.add(key);
+        return true;
+      });
 
+    const trimmedFirst = draft.firstName.trim();
+    const trimmedLast = draft.lastName.trim();
+    const trimmedCompany = draft.company?.trim() || undefined;
+    const rawBirthday = draft.birthday?.trim() || '';
+    // Geburtsdatum in ISO-Format überführen, bei unparsebarem Wert Rohtext als Fallback behalten
+    const cleanedBirthday = rawBirthday ? normalizeBirthday(rawBirthday) || rawBirthday : undefined;
+
+    // Bereinigten Ziel-Datensatz inklusive neu berechnetem Anzeigenamen zusammensetzen
     const updated: Contact = {
       ...draft,
+      title: draft.title?.trim() || undefined,
+      firstName: trimmedFirst,
+      middleName: draft.middleName?.trim() || undefined,
+      lastName: trimmedLast,
+      company: trimmedCompany,
+      department: draft.department?.trim() || undefined,
+      jobTitle: draft.jobTitle?.trim() || undefined,
+      website: draft.website?.trim() || undefined,
+      photoUrl: draft.photoUrl?.trim() || undefined,
+      notes: draft.notes?.trim() || undefined,
+      birthday: cleanedBirthday,
       emails: cleanedEmails,
       phones: cleanedPhones,
       addresses: cleanedAddresses,
       categories,
       displayName: computeDisplayName(
-        draft.firstName,
-        draft.lastName,
-        draft.company,
+        trimmedFirst,
+        trimmedLast,
+        trimmedCompany,
         cleanedEmails[0]?.address,
       ),
     };
+    // Warnhinweise (z. B. fehlende Erreichbarkeit) direkt nach der Bearbeitung neu auswerten
     updated.warnings = validateContact(updated);
     onSave(updated);
   };
 
+  // Gemeinsame Tailwind-Klassen für Eingabefelder und Labels innerhalb des Formulars
   const inputClass =
     'w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-[#0078d4] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-[#4cc2ff]';
   const labelClass = 'mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400';
@@ -72,7 +181,7 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
         </div>
 
         <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
-          {/* Name */}
+          {/* Namensfelder */}
           <section className="space-y-3">
             <h4 className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
               {t.sectionName}
@@ -113,7 +222,7 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
             </div>
           </section>
 
-          {/* Organisation */}
+          {/* Organisationsdaten */}
           <section className="space-y-3">
             <h4 className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
               {t.sectionOrg}
@@ -146,7 +255,7 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
             </div>
           </section>
 
-          {/* Emails & Phones */}
+          {/* E-Mail-Adressen & Telefonnummern */}
           <section className="space-y-3">
             <h4 className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
               {t.sectionComm}
@@ -154,6 +263,7 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
 
             <div className="space-y-2">
               <label className={labelClass}>{t.emails}</label>
+              {/* Durchläuft alle bearbeitbaren E-Mail-Zeilen des Kontakts */}
               {draft.emails.map((em, idx) => (
                 <div key={idx} className="flex gap-2">
                   <input
@@ -161,6 +271,7 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
                     className={inputClass}
                     value={em.address}
                     onChange={(e) => {
+                      // Kopiert das E-Mail-Array immutabel und aktualisiert den bearbeiteten Eintrag
                       const next = [...draft.emails];
                       next[idx] = { ...em, address: e.target.value };
                       setDraft({ ...draft, emails: next });
@@ -171,6 +282,7 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
                     onClick={() =>
                       setDraft({
                         ...draft,
+                        // Entfernt gezielt die E-Mail am aktuellen Index
                         emails: draft.emails.filter((_, i) => i !== idx),
                       })
                     }
@@ -193,12 +305,14 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
 
             <div className="space-y-2 pt-2">
               <label className={labelClass}>{t.phones}</label>
+              {/* Durchläuft alle Telefonnummern mit Typauswahl (Mobil, Geschäftlich, Privat, Sonstige) */}
               {draft.phones.map((ph, idx) => (
                 <div key={idx} className="flex gap-2">
                   <select
                     className="w-36 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                     value={ph.type}
                     onChange={(e) => {
+                      // Aktualisiert den Telefontyp am jeweiligen Index ohne direkte Mutation
                       const next = [...draft.phones];
                       next[idx] = { ...ph, type: e.target.value as PhoneType };
                       setDraft({ ...draft, phones: next });
@@ -213,6 +327,7 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
                     className={inputClass}
                     value={ph.number}
                     onChange={(e) => {
+                      // Aktualisiert die Rufnummer am jeweiligen Index
                       const next = [...draft.phones];
                       next[idx] = { ...ph, number: e.target.value };
                       setDraft({ ...draft, phones: next });
@@ -223,6 +338,7 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
                     onClick={() =>
                       setDraft({
                         ...draft,
+                        // Entfernt die Telefonnummer am jeweiligen Index aus dem Entwurf
                         phones: draft.phones.filter((_, i) => i !== idx),
                       })
                     }
@@ -247,11 +363,12 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
             </div>
           </section>
 
-          {/* Addresses */}
+          {/* Postanschriften */}
           <section className="space-y-3">
             <h4 className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
               {t.sectionAddress}
             </h4>
+            {/* Durchläuft alle hinterlegten Adressblöcke (Geschäftlich, Privat, Sonstige) */}
             {draft.addresses.map((addr, idx) => (
               <div
                 key={idx}
@@ -262,6 +379,7 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
                     className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                     value={addr.type}
                     onChange={(e) => {
+                      // Ändert den Adresstyp am aktuellen Index
                       const next = [...draft.addresses];
                       next[idx] = { ...addr, type: e.target.value as AddressType };
                       setDraft({ ...draft, addresses: next });
@@ -276,6 +394,7 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
                     onClick={() =>
                       setDraft({
                         ...draft,
+                        // Entfernt diesen kompletten Adressblock über den Listenindex
                         addresses: draft.addresses.filter((_, i) => i !== idx),
                       })
                     }
@@ -289,6 +408,7 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
                   className={inputClass}
                   value={addr.street ?? ''}
                   onChange={(e) => {
+                    // Aktualisiert Straße und Hausnummer im Adressblock
                     const next = [...draft.addresses];
                     next[idx] = { ...addr, street: e.target.value };
                     setDraft({ ...draft, addresses: next });
@@ -300,6 +420,7 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
                     className={inputClass}
                     value={addr.postalCode ?? ''}
                     onChange={(e) => {
+                      // Aktualisiert die Postleitzahl im Adressblock
                       const next = [...draft.addresses];
                       next[idx] = { ...addr, postalCode: e.target.value };
                       setDraft({ ...draft, addresses: next });
@@ -310,22 +431,37 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
                     className={`col-span-2 ${inputClass}`}
                     value={addr.city ?? ''}
                     onChange={(e) => {
+                      // Aktualisiert den Ortsnamen im Adressblock
                       const next = [...draft.addresses];
                       next[idx] = { ...addr, city: e.target.value };
                       setDraft({ ...draft, addresses: next });
                     }}
                   />
                 </div>
-                <input
-                  placeholder={t.country}
-                  className={inputClass}
-                  value={addr.country ?? ''}
-                  onChange={(e) => {
-                    const next = [...draft.addresses];
-                    next[idx] = { ...addr, country: e.target.value };
-                    setDraft({ ...draft, addresses: next });
-                  }}
-                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    placeholder={t.state}
+                    className={inputClass}
+                    value={addr.state ?? ''}
+                    onChange={(e) => {
+                      // Aktualisiert Bundesland/Region im Adressblock
+                      const next = [...draft.addresses];
+                      next[idx] = { ...addr, state: e.target.value };
+                      setDraft({ ...draft, addresses: next });
+                    }}
+                  />
+                  <input
+                    placeholder={t.country}
+                    className={inputClass}
+                    value={addr.country ?? ''}
+                    onChange={(e) => {
+                      // Aktualisiert das Land im Adressblock
+                      const next = [...draft.addresses];
+                      next[idx] = { ...addr, country: e.target.value };
+                      setDraft({ ...draft, addresses: next });
+                    }}
+                  />
+                </div>
               </div>
             ))}
             <button
@@ -342,7 +478,7 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
             </button>
           </section>
 
-          {/* Extended Outlook Fields */}
+          {/* Erweiterte Outlook-Felder */}
           <section className="space-y-3">
             <h4 className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
               {t.sectionExtra}

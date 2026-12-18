@@ -1,22 +1,39 @@
 #!/bin/bash
+#
+# @file postinstall
+# @description macOS-PKG-Postinstall-Skript (`apps/desktop/build/pkg-scripts/postinstall`).
+#
+# Architektur und Zusammenspiel:
+# - Eingebunden durch `apps/desktop/electron-builder.json5` (`pkg.scripts: 'build/pkg-scripts'`).
+# - Läuft automatisch am Ende einer `.pkg`-Installation (typischerweise mit `root`-Rechten außerhalb der GUI-Sitzung).
+# - Ermittelt daher den aktiv angemeldeten Konsolenbenutzer über `/dev/console`, wechselt mittels
+#   `launchctl asuser` in dessen grafischen Aqua-Session-Kontext, fragt einmalig nach einem Desktop-Alias
+#   und startet abschließend `/Applications/Kontakt-Import.app`.
+#
 set -e
 
 APP_PATH="/Applications/Kontakt-Import.app"
-CONSOLE_USER=$(stat -f "%Su" /dev/console || true)
+CONSOLE_USER=$(stat -f "%Su" /dev/console 2>/dev/null || true)
 
-if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
-  USER_HOME=$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory | awk '{print $2}')
+# Nur bei einem echten interaktiven Desktop-Benutzer (nicht root, Anmeldefenster oder macOS-Setup-Assistent) ausführen
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ] && [ "$CONSOLE_USER" != "_mbsetupuser" ]; then
+  USER_UID=$(id -u "$CONSOLE_USER" 2>/dev/null || true)
+  USER_HOME=$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
   DESKTOP_DIR="$USER_HOME/Desktop"
 
-  # Einmalige Abfrage nach Desktop-Button (Ja / Nein) ohne Terminal
-  CHOICE=$(su - "$CONSOLE_USER" -c "osascript -e 'button returned of (display dialog \"Soll ein Desktop-Button (Alias auf dem Schreibtisch) für Kontakt-Import erstellt werden?\" buttons {\"Nein\", \"Ja\"} default button \"Ja\" with title \"Kontakt-Import\")'" 2>/dev/null || echo "Nein")
+  # Ohne gültige Benutzer-UID funktioniert `launchctl asuser` nicht und darf keinen Dialog erzwingen
+  if [ -n "$USER_UID" ]; then
+    # Einmalige Abfrage nach dem Desktop-Button im grafischen Aqua-Session-Kontext des angemeldeten Benutzers
+    CHOICE=$(launchctl asuser "$USER_UID" /usr/bin/osascript -e 'button returned of (display dialog "Soll ein Desktop-Button (Alias auf dem Schreibtisch) für Kontakt-Import erstellt werden?" buttons {"Nein", "Ja"} default button "Ja" with title "Kontakt-Import")' 2>/dev/null || echo "Nein")
 
-  if [ "$CHOICE" = "Ja" ] && [ -d "$DESKTOP_DIR" ]; then
-    su - "$CONSOLE_USER" -c "osascript -e 'tell application \"Finder\" to make alias file to POSIX file \"$APP_PATH\" at POSIX file \"$DESKTOP_DIR\"'" >/dev/null 2>&1 || true
+    # Finder-Alias auf dem Schreibtisch nur anlegen, wenn der Benutzer zugestimmt hat und der Desktop-Ordner existiert
+    if [ "$CHOICE" = "Ja" ] && [ -d "$DESKTOP_DIR" ]; then
+      launchctl asuser "$USER_UID" /usr/bin/osascript -e "tell application \"Finder\" to make alias file to POSIX file \"$APP_PATH\" at POSIX file \"$DESKTOP_DIR\"" >/dev/null 2>&1 || true
+    fi
+
+    # Installierte Anwendung sofort in der grafischen Benutzersession öffnen
+    launchctl asuser "$USER_UID" /usr/bin/open "$APP_PATH" >/dev/null 2>&1 || true
   fi
-
-  # App nach Installation automatisch starten
-  su - "$CONSOLE_USER" -c "open \"$APP_PATH\"" >/dev/null 2>&1 || true
 fi
 
 exit 0

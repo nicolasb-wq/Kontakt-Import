@@ -1,38 +1,73 @@
+/**
+ * @file exporters.ts
+ * @description Export-Konverter für sämtliche Ausgabeformate: vCard (2.1, 3.0, 4.0),
+ * Einzel-vCard-ZIP-Archive, Outlook-CSV, Google-CSV, Excel (.xlsx), Thunderbird-LDIF,
+ * druckbares HTML für PDF sowie das Microsoft Graph API Kontakt-Payload.
+ * Wichtig für verlustfreien Rückexport, Sicherheits-Escaping (Schutz vor vCard-/LDIF-Injection
+ * und HTML-XSS) sowie korrekte Formatierung je Zielsystem (z. B. UTF-8-BOM für Excel/Outlook).
+ * Wird zentral in `apps/desktop/src/services/graphClient.ts` (alle Export- und Sync-Pfade)
+ * sowie in `apps/backend/src/app.ts` (`contactsToVCard` für vCard-Export-Endpunkte) genutzt.
+ */
+
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import type { Contact, VCardVersion } from './types.js';
 
+/**
+ * Maskiert vCard-Sonderzeichen (`\`, `\r\n`, `\n`, `,`, `;`) und verhindert rohe Zeilenumbrüche
+ * (Schutz gegen vCard-Zeilenumbruch-Injection).
+ * @param val Roher Feldwert.
+ * @returns vCard-konform maskierter String ohne rohe Steuerzeichen.
+ */
 function escapeVCard(val: string): string {
   return val
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
     .replace(/\\/g, '\\\\')
-    .replace(/\n/g, '\\n')
+    .replace(/\r\n|\r|\n/g, '\\n')
     .replace(/,/g, '\\,')
     .replace(/;/g, '\\;');
 }
 
+/**
+ * Entfernt jegliche Zeilenumbrüche und Steuerzeichen aus einzeiligen vCard-Feldern
+ * wie `BDAY` oder `PHOTO`-URIs, damit keine zusätzlichen vCard-Properties injiziert werden können.
+ * @param val Roher einzeiliger Feldwert.
+ * @returns Bereinigter einzeiliger String.
+ */
+function sanitizeSingleLineVCardField(val: string): string {
+  return val.replace(/[\r\n\x00-\x1f]+/g, '').trim();
+}
+
+/**
+ * Erzeugt einen einzelnen vCard-Block (2.1, 3.0 oder 4.0) aus einem normalisierten Kontakt.
+ * @param c Normalisierter Kontakt.
+ * @param version Ziel-vCard-Version (`2.1`, `3.0` oder `4.0`).
+ * @returns Fertiger vCard-Textblock mit CRLF-Zeilenenden.
+ */
 function buildSingleVCard(c: Contact, version: VCardVersion = '3.0'): string {
   const lines: string[] = ['BEGIN:VCARD', `VERSION:${version}`];
+  const utf8Param = version === '2.1' ? ';CHARSET=UTF-8' : '';
 
-  if (version === '2.1') {
-    lines.push(
-      `N;CHARSET=UTF-8:${escapeVCard(c.lastName)};${escapeVCard(c.firstName)};${escapeVCard(c.middleName ?? '')};${escapeVCard(c.title ?? '')};`,
-      `FN;CHARSET=UTF-8:${escapeVCard(c.displayName)}`,
-    );
-  } else {
-    lines.push(
-      `N:${escapeVCard(c.lastName)};${escapeVCard(c.firstName)};${escapeVCard(c.middleName ?? '')};${escapeVCard(c.title ?? '')};`,
-      `FN:${escapeVCard(c.displayName)}`,
-    );
-  }
+  // Namensfelder (in vCard 2.1 explizit mit CHARSET=UTF-8 für Umlaute)
+  lines.push(
+    `N${utf8Param}:${escapeVCard(c.lastName)};${escapeVCard(c.firstName)};${escapeVCard(c.middleName ?? '')};${escapeVCard(c.title ?? '')};`,
+    `FN${utf8Param}:${escapeVCard(c.displayName)}`,
+  );
 
+  // Firma & Abteilung nur schreiben, wenn mindestens eines der beiden Felder gesetzt ist
   if (c.company || c.department) {
-    lines.push(`ORG:${escapeVCard(c.company ?? '')};${escapeVCard(c.department ?? '')}`);
+    lines.push(
+      `ORG${utf8Param}:${escapeVCard(c.company ?? '')};${escapeVCard(c.department ?? '')}`,
+    );
   }
+  // Position / Titel schreiben, sofern vorhanden
   if (c.jobTitle) {
-    lines.push(`TITLE:${escapeVCard(c.jobTitle)}`);
+    lines.push(`TITLE${utf8Param}:${escapeVCard(c.jobTitle)}`);
   }
 
+  // Alle E-Mail-Adressen anhängen (vCard 2.1 nutzt Parameter ohne TYPE=)
   for (const e of c.emails) {
+    // Versionsspezifisches Parameterformat für EMAIL wählen
     if (version === '2.1') {
       lines.push(`EMAIL;INTERNET:${escapeVCard(e.address)}`);
     } else {
@@ -40,14 +75,18 @@ function buildSingleVCard(c: Contact, version: VCardVersion = '3.0'): string {
     }
   }
 
+  // Alle Telefonnummern mit passendem vCard-Typ-Tag schreiben
   for (const p of c.phones) {
+    // vCard 2.1 erwartet unbenannte Parameter wie TEL;CELL statt TEL;TYPE=...
     if (version === '2.1') {
       const tag = p.type === 'mobile' ? 'CELL' : p.type === 'home' ? 'HOME;VOICE' : 'WORK;VOICE';
       lines.push(`TEL;${tag}:${escapeVCard(p.number)}`);
     } else if (version === '4.0') {
+      // vCard 4.0 verwendet kleingeschriebene TYPE-Werte nach RFC 6350
       const tag = p.type === 'mobile' ? 'cell' : p.type === 'home' ? 'home,voice' : 'work,voice';
       lines.push(`TEL;TYPE=${tag}:${escapeVCard(p.number)}`);
     } else {
+      // vCard 3.0 unterscheidet zusätzlich generische VOICE-Nummern (other)
       const tag =
         p.type === 'mobile'
           ? 'CELL'
@@ -60,6 +99,7 @@ function buildSingleVCard(c: Contact, version: VCardVersion = '3.0'): string {
     }
   }
 
+  // Adressen mit Typ und optionalem CHARSET=UTF-8 schreiben
   for (const a of c.addresses) {
     const typeTag = a.type === 'home' ? 'HOME' : 'WORK';
     const prefix = version === '2.1' ? `ADR;${typeTag};CHARSET=UTF-8` : `ADR;TYPE=${typeTag}`;
@@ -68,30 +108,46 @@ function buildSingleVCard(c: Contact, version: VCardVersion = '3.0'): string {
     );
   }
 
+  // Website ausgeben, falls vorhanden
   if (c.website) {
-    lines.push(`URL:${escapeVCard(c.website)}`);
+    lines.push(`URL${utf8Param}:${escapeVCard(c.website)}`);
   }
+  // Geburtstag einzeilig und injectionsicher ausgeben
   if (c.birthday) {
-    lines.push(`BDAY:${version === '4.0' ? c.birthday.replace(/-/g, '') : c.birthday}`);
+    const safeBday = sanitizeSingleLineVCardField(c.birthday);
+    // Nur nicht-leeren bereinigten Wert übernehmen (vCard 4.0 erwartet kompaktes YYYYMMDD ohne Bindestriche)
+    if (safeBday) {
+      lines.push(`BDAY:${version === '4.0' ? safeBday.replace(/-/g, '') : safeBday}`);
+    }
   }
+  // Notizen ausgeben, sofern hinterlegt
   if (c.notes) {
-    lines.push(`NOTE:${escapeVCard(c.notes)}`);
+    lines.push(`NOTE${utf8Param}:${escapeVCard(c.notes)}`);
   }
+  // Kategorien mit Escape-Funktion je Tag kommagetrennt schreiben
   if (c.categories.length > 0) {
-    lines.push(`CATEGORIES:${c.categories.map(escapeVCard).join(',')}`);
+    lines.push(`CATEGORIES${utf8Param}:${c.categories.map(escapeVCard).join(',')}`);
   }
+  // Profilfoto (URI oder Base64) strikt von Zeilenumbrüchen bereinigen
   if (c.photoUrl) {
-    if (version === '4.0') {
-      lines.push(`PHOTO:${c.photoUrl}`);
-    } else {
-      lines.push(`PHOTO;VALUE=URI:${c.photoUrl}`);
+    const safeUrl = sanitizeSingleLineVCardField(c.photoUrl);
+    // Nur gültige nicht-leere URL einbinden; vCard 4.0 schreibt PHOTO direkt ohne VALUE=URI
+    if (safeUrl) {
+      if (version === '4.0') {
+        lines.push(`PHOTO:${safeUrl}`);
+      } else {
+        lines.push(`PHOTO;VALUE=URI:${safeUrl}`);
+      }
     }
   } else if (c.photoBase64) {
-    const match = c.photoBase64.match(/^data:image\/([a-z0-9]+);base64,(.+)$/i);
+    // Alternativ eingebettete Data-URI-Fotos auf zulässiges Base64-Bildformat prüfen
+    const safePhoto = sanitizeSingleLineVCardField(c.photoBase64);
+    const match = safePhoto.match(/^data:image\/([a-z0-9]+);base64,([A-Za-z0-9+/=]+)$/i);
+    // Nur wohlgeformte Bild-Data-URIs ausgeben; vCard 4.0 nutzt die vollständige Data-URI
     if (match) {
       const fmt = match[1].toUpperCase();
       if (version === '4.0') {
-        lines.push(`PHOTO:${c.photoBase64}`);
+        lines.push(`PHOTO:${safePhoto}`);
       } else {
         lines.push(`PHOTO;ENCODING=b;TYPE=${fmt}:${match[2]}`);
       }
@@ -104,11 +160,20 @@ function buildSingleVCard(c: Contact, version: VCardVersion = '3.0'): string {
 
 /**
  * Erzeugt eine Multi-vCard (.vcf) in vCard 2.1, 3.0 oder 4.0 für alle übergebenen Kontakte.
+ * @param contacts Liste der zu exportierenden Kontakte.
+ * @param version Ziel-vCard-Version (Standard: `'3.0'`).
+ * @returns Komplette Multi-vCard als String.
  */
 export function contactsToVCard(contacts: Contact[], version: VCardVersion = '3.0'): string {
+  // Jeden Kontakt in einen vCard-Block überführen und mit CRLF verketten
   return contacts.map((c) => buildSingleVCard(c, version)).join('\r\n');
 }
 
+/**
+ * Bereinigt einen Anzeigenamen in einen gültigen, plattformübergreifend sicheren Dateinamen.
+ * @param raw Roher Basisname.
+ * @returns Bereinigter Dateiname ohne Sonder- oder Steuerzeichen.
+ */
 function sanitizeFileName(raw: string): string {
   return raw
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
@@ -120,6 +185,10 @@ function sanitizeFileName(raw: string): string {
 
 /**
  * Erzeugt ein .zip-Archiv mit einer separaten .vcf-Datei pro Kontakt (ideal für klassisches Outlook-Doppelklick).
+ * @param contacts Kontakte für den Export.
+ * @param version Ziel-vCard-Version.
+ * @param naming Dateinamenschema innerhalb des ZIP-Archivs.
+ * @returns Binäres ZIP-Archiv als `Uint8Array`.
  */
 export async function contactsToIndividualVCardZip(
   contacts: Contact[],
@@ -129,8 +198,10 @@ export async function contactsToIndividualVCardZip(
   const zip = new JSZip();
   const usedNames = new Map<string, number>();
 
+  // Jeden Kontakt eindeutig benennen und als eigene .vcf-Datei im Archiv ablegen
   for (const c of contacts) {
     let base = '';
+    // Basis-Dateinamen entsprechend dem vom Nutzer gewählten Namensschema zusammensetzen
     if (naming === 'lastname_first') {
       base = [c.lastName, c.firstName].filter(Boolean).join('_') || c.displayName;
     } else if (naming === 'company_name') {
@@ -140,6 +211,7 @@ export async function contactsToIndividualVCardZip(
     }
 
     const clean = sanitizeFileName(base) || 'Kontakt';
+    // Gleichnamige Dateien hochzählen (z. B. Max_Mustermann_2.vcf), um Überschreiben im ZIP zu verhindern
     const count = (usedNames.get(clean.toLowerCase()) ?? 0) + 1;
     usedNames.set(clean.toLowerCase(), count);
     const fileName = count === 1 ? `${clean}.vcf` : `${clean}_${count}.vcf`;
@@ -150,7 +222,13 @@ export async function contactsToIndividualVCardZip(
   return zip.generateAsync({ type: 'uint8array' });
 }
 
+/**
+ * Maskiert eine einzelne CSV-Zelle gemäß RFC 4180, sobald Trennzeichen oder Zeilenumbrüche vorkommen.
+ * @param val Zellinhalt.
+ * @returns CSV-konform maskierte Zelle.
+ */
 function escapeCsvCell(val: string): string {
+  // Werte mit Anführungszeichen, Trennzeichen oder Zeilenumbrüchen in doppelte Quotes einschließen
   if (/[",;\r\n]/.test(val)) {
     return `"${val.replace(/"/g, '""')}"`;
   }
@@ -159,6 +237,8 @@ function escapeCsvCell(val: string): string {
 
 /**
  * Erzeugt eine Outlook-kompatible CSV-Datei (UTF-8 mit BOM).
+ * @param contacts Liste der Kontakte.
+ * @returns Fertiger CSV-Text mit UTF-8-BOM für Outlook Desktop.
  */
 export function contactsToOutlookCsv(contacts: Contact[]): string {
   const headers = [
@@ -185,12 +265,15 @@ export function contactsToOutlookCsv(contacts: Contact[]): string {
     'Notes',
   ];
 
+  // Jeden Kontakt auf die festen Outlook-CSV-Spalten abbilden
   const rows = contacts.map((c) => {
+    // Passende Telefonnummern je Typ und bevorzugte Geschäftsadresse heraussuchen
     const mobile = c.phones.find((p) => p.type === 'mobile')?.number ?? '';
     const business = c.phones.find((p) => p.type === 'business')?.number ?? '';
     const home = c.phones.find((p) => p.type === 'home')?.number ?? '';
     const addr = c.addresses.find((a) => a.type === 'business') ?? c.addresses[0];
 
+    // Alle Spaltenwerte der Zeile RFC-4180-konform maskieren und mit Komma verketten
     return [
       c.title ?? '',
       c.firstName,
@@ -218,11 +301,14 @@ export function contactsToOutlookCsv(contacts: Contact[]): string {
       .join(',');
   });
 
+  // UTF-8 BOM voranstellen, damit deutsches Excel/Outlook Umlaute beim Öffnen fehlerfrei erkennt
   return '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
 }
 
 /**
  * Erzeugt eine Google-Kontakte-kompatible CSV-Datei.
+ * @param contacts Liste der Kontakte.
+ * @returns CSV-Text im Google-Contacts-Schema.
  */
 export function contactsToGoogleCsv(contacts: Contact[]): string {
   const headers = [
@@ -248,11 +334,14 @@ export function contactsToGoogleCsv(contacts: Contact[]): string {
     'Labels',
   ];
 
+  // Übersetzt interne Telefontypen in die englischen Google-Contacts-Bezeichner
   const phoneLabel = (t?: Contact['phones'][number]['type']) =>
     t === 'mobile' ? 'Mobile' : t === 'home' ? 'Home' : 'Work';
 
+  // Jeden Kontakt in das Google-Contacts-Format umsetzen
   const rows = contacts.map((c) => {
     const addr = c.addresses[0];
+    // Spaltenwerte in fester Google-CSV-Reihenfolge maskieren und verbinden
     return [
       c.firstName,
       c.middleName ?? '',
@@ -284,9 +373,13 @@ export function contactsToGoogleCsv(contacts: Contact[]): string {
 
 /**
  * Erzeugt eine Excel-Arbeitsmappe (.xlsx) mit allen Kontakten.
+ * @param contacts Liste der Kontakte.
+ * @returns Binäre `.xlsx`-Datei als `Uint8Array`.
  */
 export function contactsToExcelBuffer(contacts: Contact[]): Uint8Array {
+  // Kontakte in deutschsprachige Spaltenobjekte für die Excel-Ausgabe umwandeln
   const data = contacts.map((c) => {
+    // Primäre Rufnummer je Kategorie und bevorzugte Adresse für die Tabellenzeile wählen
     const mobile = c.phones.find((p) => p.type === 'mobile')?.number ?? '';
     const business = c.phones.find((p) => p.type === 'business')?.number ?? '';
     const home = c.phones.find((p) => p.type === 'home')?.number ?? '';
@@ -323,46 +416,109 @@ export function contactsToExcelBuffer(contacts: Contact[]): Uint8Array {
 }
 
 /**
- * Erzeugt eine Thunderbird LDIF-Datei (.ldif).
+ * Kodiert einen UTF-8-String plattformunabhängig (Browser & Node) in Base64 für RFC-2849-LDIF.
+ * @param value Zu kodierender Text.
+ * @returns Base64-Zeichenkette.
+ */
+function encodeUtf8Base64(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  // Bytes zeichenweise für btoa aufbauen
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+/**
+ * Formatiert ein LDIF-Attribut injectionsicher und RFC-2849-konform:
+ * Rohe Zeilenumbrüche werden entfernt, und Werte mit Nicht-ASCII-Zeichen (z. B. Umlaute),
+ * Steuerzeichen oder unsicheren Startzeichen (`:`, `<`, Leerzeichen) werden mit `attr:: <base64>` kodiert.
+ * @param attr LDIF-Attributname (z. B. `cn`, `mail`, `dn`).
+ * @param rawValue Roher Attributwert.
+ * @returns Sichere LDIF-Attributzeile ohne Injection-Möglichkeit.
+ */
+function formatLdifAttr(attr: string, rawValue: string): string {
+  // Zeilenumbrüche und Steuerzeichen normalisieren, damit niemals neue LDIF-Zeilen injiziert werden
+  const sanitized = rawValue.replace(/[\r\n]+/g, ' ').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '');
+  const needsBase64 =
+    /[^\x20-\x7e]/.test(sanitized) ||
+    sanitized.startsWith(' ') ||
+    sanitized.startsWith(':') ||
+    sanitized.startsWith('<');
+  // Bei Sonder-/Nicht-ASCII-Zeichen doppelten Doppelpunkt (attr:: base64) gemäß RFC 2849 verwenden
+  if (needsBase64) {
+    return `${attr}:: ${encodeUtf8Base64(sanitized)}`;
+  }
+  return `${attr}: ${sanitized}`;
+}
+
+/**
+ * Maskiert Sonderzeichen in einem LDIF-Distinguished-Name-Wert und entfernt Zeilenumbrüche.
+ * @param raw Roher DN-Bestandteil (z. B. Name oder Mail).
+ * @returns Bereinigter DN-Wert.
+ */
+function sanitizeDnComponent(raw: string): string {
+  return raw
+    .replace(/[\r\n\x00-\x1f]+/g, ' ')
+    .replace(/([,=+<>#;\\"])/g, '\\$1')
+    .trim();
+}
+
+/**
+ * Erzeugt eine Thunderbird LDIF-Datei (.ldif) nach RFC 2849 inklusive Injection-Schutz
+ * und Base64-Kodierung für Umlaute/Nicht-ASCII-Werte.
+ * @param contacts Liste der Kontakte.
+ * @returns Fertiger LDIF-Exporttext.
  */
 export function contactsToLdif(contacts: Contact[]): string {
+  // Jeden Kontakt als separaten LDIF-Verzeichniseintrag mit Pflicht-Objectclasses erzeugen
   return contacts
     .map((c, idx) => {
       const uid = c.emails[0]?.address || `kontakt_${idx + 1}`;
+      const dnValue = `cn=${sanitizeDnComponent(c.displayName)},mail=${sanitizeDnComponent(uid)}`;
       const lines = [
-        `dn: cn=${c.displayName},mail=${uid}`,
+        formatLdifAttr('dn', dnValue),
         'objectclass: top',
         'objectclass: person',
         'objectclass: organizationalPerson',
         'objectclass: inetOrgPerson',
         'objectclass: mozillaAbPersonAlpha',
-        `cn: ${c.displayName}`,
+        formatLdifAttr('cn', c.displayName),
       ];
-      if (c.firstName) lines.push(`givenName: ${c.firstName}`);
-      if (c.lastName) lines.push(`sn: ${c.lastName}`);
-      if (c.emails[0]) lines.push(`mail: ${c.emails[0].address}`);
-      if (c.emails[1]) lines.push(`mozillaSecondEmail: ${c.emails[1].address}`);
+      // Optionale Personen- und E-Mail-Attribute nur bei vorhandenem Wert ergänzen
+      if (c.firstName) lines.push(formatLdifAttr('givenName', c.firstName));
+      if (c.lastName) lines.push(formatLdifAttr('sn', c.lastName));
+      if (c.emails[0]) lines.push(formatLdifAttr('mail', c.emails[0].address));
+      if (c.emails[1]) lines.push(formatLdifAttr('mozillaSecondEmail', c.emails[1].address));
+      // Erste Telefonnummer je Kategorie heraussuchen und als LDIF-Attribut schreiben
       const mobile = c.phones.find((p) => p.type === 'mobile')?.number;
       const biz = c.phones.find((p) => p.type === 'business')?.number;
       const home = c.phones.find((p) => p.type === 'home')?.number;
-      if (mobile) lines.push(`mobile: ${mobile}`);
-      if (biz) lines.push(`telephoneNumber: ${biz}`);
-      if (home) lines.push(`homePhone: ${home}`);
-      if (c.company) lines.push(`o: ${c.company}`);
-      if (c.department) lines.push(`ou: ${c.department}`);
-      if (c.jobTitle) lines.push(`title: ${c.jobTitle}`);
+      if (mobile) lines.push(formatLdifAttr('mobile', mobile));
+      if (biz) lines.push(formatLdifAttr('telephoneNumber', biz));
+      if (home) lines.push(formatLdifAttr('homePhone', home));
+      // Organisations-, Adress- und Zusatzattribute nur bei Belegung schreiben
+      if (c.company) lines.push(formatLdifAttr('o', c.company));
+      if (c.department) lines.push(formatLdifAttr('ou', c.department));
+      if (c.jobTitle) lines.push(formatLdifAttr('title', c.jobTitle));
       const addr = c.addresses[0];
-      if (addr?.street) lines.push(`street: ${addr.street}`);
-      if (addr?.postalCode) lines.push(`postalCode: ${addr.postalCode}`);
-      if (addr?.city) lines.push(`l: ${addr.city}`);
-      if (addr?.country) lines.push(`c: ${addr.country}`);
-      if (c.website) lines.push(`mozillaWorkUrl: ${c.website}`);
-      if (c.notes) lines.push(`description: ${c.notes.replace(/\n/g, ' ')}`);
+      if (addr?.street) lines.push(formatLdifAttr('street', addr.street));
+      if (addr?.postalCode) lines.push(formatLdifAttr('postalCode', addr.postalCode));
+      if (addr?.city) lines.push(formatLdifAttr('l', addr.city));
+      if (addr?.country) lines.push(formatLdifAttr('c', addr.country));
+      if (c.website) lines.push(formatLdifAttr('mozillaWorkUrl', c.website));
+      if (c.notes) lines.push(formatLdifAttr('description', c.notes));
       return lines.join('\n');
     })
     .join('\n\n');
 }
 
+/**
+ * Maskiert HTML-Sonderzeichen für den druckbaren PDF-Export.
+ * @param raw Roher Text.
+ * @returns HTML-sicher maskierter String.
+ */
 function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, '&amp;')
@@ -373,11 +529,15 @@ function escapeHtml(raw: string): string {
 
 /**
  * Erzeugt ein druckfertiges HTML-Dokument für den PDF-Export.
+ * @param contacts Kontakte für die Drucktabelle.
+ * @param title Dokumenttitel im Druckkopf.
+ * @returns Vollständiges HTML5-Dokument mit Druck-Stylesheet.
  */
 export function contactsToPrintableHtml(
   contacts: Contact[],
   title = 'Kontakt-Import — Kontaktliste',
 ): string {
+  // Jeden Kontakt als sichere HTML-Tabellenzeile rendern (E-Mails/Telefone/Adresse einzeln maskiert)
   const rows = contacts
     .map(
       (c) => `
@@ -428,15 +588,20 @@ export function contactsToPrintableHtml(
 
 /**
  * Konvertiert einen internen Kontakt in das Microsoft Graph API Kontakt-Payload.
+ * @param contact Normalisierter interner Kontakt.
+ * @param extraCategories Zusätzliche Sammelkategorien aus dem Export-Dialog.
+ * @returns Bereinigtes Payload-Objekt ohne `undefined`-Felder.
  */
 export function toGraphContactPayload(
   contact: Contact,
   extraCategories: string[] = [],
 ): Record<string, unknown> {
+  // Kontakt- und Zusatzkategorien trimmen, leere Tags entfernen und deduplizieren
   const categories = Array.from(
     new Set([...contact.categories, ...extraCategories].map((c) => c.trim()).filter(Boolean)),
   );
 
+  // Mobil-, Geschäfts- und Privatnummern nach Microsoft-Graph-Limits (max. 2 je Liste) aufteilen
   const mobilePhone = contact.phones.find((p) => p.type === 'mobile')?.number;
   const businessPhones = contact.phones
     .filter((p) => p.type === 'business' || p.type === 'other')
@@ -447,10 +612,12 @@ export function toGraphContactPayload(
     .map((p) => p.number)
     .slice(0, 2);
 
+  // Erste Adresse pro Adresstyp auswählen
   const businessAddress = contact.addresses.find((a) => a.type === 'business');
   const homeAddress = contact.addresses.find((a) => a.type === 'home');
   const otherAddress = contact.addresses.find((a) => a.type === 'other');
 
+  // Hilfsfunktion zur Umwandlung einer internen Adresse in das Microsoft-Graph-Adressschema
   const formatAddr = (a?: Contact['addresses'][number]) =>
     a
       ? {
@@ -471,6 +638,7 @@ export function toGraphContactPayload(
     companyName: contact.company || undefined,
     department: contact.department || undefined,
     jobTitle: contact.jobTitle || undefined,
+    // Maximal 3 E-Mail-Adressen an Microsoft Graph übergeben (API-Limit)
     emailAddresses: contact.emails.slice(0, 3).map((e) => ({
       address: e.address,
       name: e.name || contact.displayName,
@@ -487,5 +655,6 @@ export function toGraphContactPayload(
     categories,
   };
 
+  // Unbelegte Felder (`undefined`) herausfiltern, um saubere JSON-Payloads an Graph/COM zu senden
   return Object.fromEntries(Object.entries(payload).filter(([, v]) => v !== undefined));
 }

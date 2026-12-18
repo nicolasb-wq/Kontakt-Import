@@ -1,3 +1,11 @@
+/**
+ * @file tableInspector.ts
+ * @description Tabellarische Struktur-Analyse und Spalten-Mapping für CSV, TSV, Excel (.xlsx/.xls/.ods)
+ * und Access (.accdb/.mdb). Erkennt deutsche und englische Spaltenüberschriften, trennt
+ * Multi-Personen-Zeilen (z. B. "Vname 1 / Vname 2") und filtert Nicht-Kontaktdaten (IBAN, Daten, Beträge)
+ * zuverlässig heraus. Wird in `parsers.ts`, `ColumnMappingModal.tsx` und `apps/backend/src/app.ts` genutzt.
+ */
+
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import { decodeTextBuffer } from './encoding.js';
@@ -12,6 +20,7 @@ import type {
   TabularInspection,
 } from './types.js';
 
+/** Zuordnungstabelle bekannter deutscher und englischer Spaltennamen auf Zielfelder. */
 export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]> = {
   title: [
     'anrede',
@@ -84,8 +93,6 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'betrieb',
     'arbg',
     'arbeitgeber',
-    'branche',
-    'br',
     'organization 1 name',
     'organization name',
     'account name',
@@ -106,6 +113,7 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'tätigkeit',
     'funktion',
     'rolle',
+    'jobtitel',
     'job title',
     'jobtitle',
     'role',
@@ -330,6 +338,7 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
   ],
 };
 
+/** Felder, die zu einer einzelnen Person gehören, wenn mehrere Personen pro Tabellenzeile vorkommen. */
 const PERSON_CORE_FIELDS = new Set<MappableField>([
   'firstName',
   'lastName',
@@ -339,12 +348,14 @@ const PERSON_CORE_FIELDS = new Set<MappableField>([
   'jobTitle',
 ]);
 
+/** Zerlegte Informationen einer Tabellenüberschrift inklusive optionaler Personennummer. */
 export interface ParsedHeaderInfo {
   normalizedFull: string;
   baseHeader: string;
   personIndex: number | null;
 }
 
+/** Ergebnis der Multi-Personen-Erkennung über alle Spalten einer Tabelle. */
 export interface TablePersonGroups {
   isMultiPerson: boolean;
   personIndices: number[];
@@ -354,6 +365,8 @@ export interface TablePersonGroups {
 /**
  * Zerlegt Spaltennamen wie "Vname 1", "geb. 2", "Beruf_1", "Person 2 Vorname"
  * in den normalisierten Basisnamen und optionalen Personen-Index.
+ * @param rawHeader Rohe Spaltenüberschrift.
+ * @returns Normalisierter Gesamtname, Basisname und optionaler Personen-Index (1–9).
  */
 export function parseHeaderIndex(rawHeader: string): ParsedHeaderInfo {
   const normalizedFull = rawHeader
@@ -367,7 +380,7 @@ export function parseHeaderIndex(rawHeader: string): ParsedHeaderInfo {
     return { normalizedFull: '', baseHeader: '', personIndex: null };
   }
 
-  // "person 2 vorname" / "kontakt 2 mail" / "p2 vname"
+  // Präfix wie "person 2 vorname" / "kontakt 2 mail" / "p2 vname" erkennen
   const prefixPerson = normalizedFull.match(/^(?:person|kontakt|partner|p)\s*(\d+)\s+(.+)$/);
   if (prefixPerson) {
     const idx = Number(prefixPerson[1]);
@@ -376,7 +389,7 @@ export function parseHeaderIndex(rawHeader: string): ParsedHeaderInfo {
     }
   }
 
-  // "2 vorname" / "1 geb"
+  // Vorangestellte Nummer wie "2 vorname" / "1 geb" erkennen
   const leadingNum = normalizedFull.match(/^(\d+)\s+([a-zäöüß].+)$/);
   if (leadingNum) {
     const idx = Number(leadingNum[1]);
@@ -385,7 +398,7 @@ export function parseHeaderIndex(rawHeader: string): ParsedHeaderInfo {
     }
   }
 
-  // "vname 1", "vname1", "geb 2", "beruf 1", "tel g 2"
+  // Nachgestellte Nummer wie "vname 1", "vname1", "geb 2", "beruf 1", "tel g 2" erkennen
   const trailingNum = normalizedFull.match(/^(.+?)\s*(\d+)$/);
   if (trailingNum && !/^\d+$/.test(trailingNum[1].trim())) {
     const idx = Number(trailingNum[2]);
@@ -536,8 +549,12 @@ const IGNORED_HEADER_EXACT = new Set([
   'import',
   'report',
   'support',
+  'branche',
+  'br',
+  'abgeschlossen',
 ]);
 
+/** Teilstrings typischer Vertrags-, Bank- oder Steuer-Spalten, die ignoriert werden müssen. */
 const IGNORED_HEADER_FRAGMENTS = [
   'iban',
   'bic',
@@ -572,27 +589,50 @@ const IGNORED_HEADER_FRAGMENTS = [
   'storno',
   'passwort',
   'kennwort',
+  'immobil',
+  'abgeschlossen',
 ];
 
+/**
+ * Prüft, ob ein normalisierter Spaltenkopf sicher keine Kontaktspalte ist.
+ * @param candidate Normalisierter Spaltenkopf.
+ * @returns `true`, falls die Spalte ignoriert werden soll.
+ */
 function isIgnoredNonContactHeader(candidate: string): boolean {
   if (!candidate) return true;
   if (IGNORED_HEADER_EXACT.has(candidate)) return true;
+  // Fragmentliste durchlaufen, um Finanz- und Vertragsfelder sicher auszuschließen
   if (IGNORED_HEADER_FRAGMENTS.some((frag) => candidate.includes(frag))) return true;
   if (/^sf\b/.test(candidate)) return true;
   return false;
 }
 
+/**
+ * Prüft, ob eine Überschrift nur ein generischer Platzhalter (z. B. "Spalte 1") ist.
+ * @param rawHeader Roher Spaltentitel.
+ * @returns `true`, falls kein aussagekräftiger Spaltenname vorliegt.
+ */
 function isGenericHeaderName(rawHeader: string): boolean {
   const clean = rawHeader.trim().toLowerCase();
   if (!clean) return true;
   return /^(?:spalte|column|col|field|feld|unnamed|f)\s*[:._-]?\s*\d+$/.test(clean);
 }
 
+/**
+ * Erkennt IBAN-Kontonummern, damit sie niemals als Telefonnummern importiert werden.
+ * @param raw Zellwert.
+ * @returns `true`, wenn der Wert dem IBAN-Format entspricht.
+ */
 export function isIbanValue(raw: string): boolean {
   const compact = raw.replace(/\s+/g, '').toUpperCase();
   return /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(compact);
 }
 
+/**
+ * Erkennt Datumsangaben (auch mit Uhrzeit), um sie von Telefonnummern zu unterscheiden.
+ * @param raw Zellwert.
+ * @returns `true`, wenn der Wert wie ein Datum aussieht.
+ */
 export function isDateLikeValue(raw: string): boolean {
   const v = raw.trim();
   if (!v) return false;
@@ -603,6 +643,11 @@ export function isDateLikeValue(raw: string): boolean {
   return false;
 }
 
+/**
+ * Erkennt Währungsbeträge, Dezimalzahlen und SF-Klassen-Codes.
+ * @param raw Zellwert.
+ * @returns `true`, wenn der Wert eine Währung oder Vertragszahl darstellt.
+ */
 export function isCurrencyOrNumericCodeValue(raw: string): boolean {
   const v = raw.trim();
   if (!v) return false;
@@ -613,6 +658,31 @@ export function isCurrencyOrNumericCodeValue(raw: string): boolean {
   return false;
 }
 
+/**
+ * Prüft, ob ein Zellwert für eine Telefon-Spalte unzulässige Nicht-Rufnummern enthält
+ * (z. B. IBAN, Datum, Währungsbetrag oder Buchstabenfolgen wie "Vertrag Nr. 1234567").
+ * Erlaubt bleiben explizite `tel:`- und `ext.`-Markierungen.
+ * @param raw Roher Zellinhalt aus einer Telefon-Spalte.
+ * @returns `true`, wenn der Wert verworfen werden muss.
+ */
+function isInvalidPhoneCell(raw: string): boolean {
+  if (isIbanValue(raw) || isDateLikeValue(raw) || isCurrencyOrNumericCodeValue(raw)) {
+    return true;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  // Erlaubte Präfixe/Durchwahlhinweise (`tel:`, `ext.`) vor Buchstabenprüfung herausrechnen
+  const withoutAllowedPrefix = trimmed
+    .replace(/\btel:\s*/gi, '')
+    .replace(/\bext\.?\s*/gi, '');
+  return /[a-zäöüß]{2,}/i.test(withoutAllowedPrefix);
+}
+
+/**
+ * Prüft anhand von Beispielwerten, ob ein Wert plausibel eine Telefonnummer ist.
+ * @param raw Roher Zellwert.
+ * @returns `true`, wenn Format und Ziffernlänge einer Rufnummer entsprechen.
+ */
 export function isPlausiblePhoneValue(raw: string): boolean {
   const v = raw.trim();
   if (!v) return false;
@@ -626,22 +696,33 @@ export function isPlausiblePhoneValue(raw: string): boolean {
   return true;
 }
 
+/**
+ * Ordnet einen normalisierten Spaltenkopf-Teilstring mittels Exakt- und Wortgrenzen-Regeln
+ * einem Kontakt-Zielfeld zu.
+ * @param candidate Normalisierter Spaltentitel.
+ * @returns Zugeordnetes `MappableField` oder `'ignore'`.
+ */
 function matchNormalizedAlias(candidate: string): MappableField {
+  // Leere Kandidaten oder bekannte Finanz-/Vertrags-Spalten sofort ignorieren
   if (!candidate) return 'ignore';
   if (isIgnoredNonContactHeader(candidate)) return 'ignore';
 
+  // Zuerst exakte Alias-Treffer in HEADER_ALIAS_MAP prüfen
   for (const [field, aliases] of Object.entries(HEADER_ALIAS_MAP) as Array<
     [Exclude<MappableField, 'ignore'>, string[]]
   >) {
+    // Exakte Übereinstimmung beendet die Suche mit höchster Zuverlässigkeit
     if (aliases.includes(candidate)) {
       return field;
     }
   }
 
-  // Teilübereinstimmungen inkl. deutscher Abkürzungen (strikt, ohne Fehlzuordnung)
+  // Teilübereinstimmungen inkl. deutscher Abkürzungen (strikt mit Wortgrenzen gegen Fehlzuordnungen)
+  // Sekundäre E-Mail-Spalte vor primärer E-Mail prüfen
   if (candidate.includes('e mail 2') || candidate.includes('email 2')) {
     return 'email2';
   }
+  // Primäre E-Mail-Spalten anhand typischer Schreibweisen erkennen
   if (
     candidate.includes('e mail') ||
     candidate.includes('email') ||
@@ -650,6 +731,7 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'email';
   }
+  // Vornamen-Spalten inklusive deutscher Kurzformen ("vorn", "vname") zuordnen
   if (
     candidate.includes('vorname') ||
     candidate.includes('vname') ||
@@ -658,6 +740,7 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'firstName';
   }
+  // Nachnamen-/Familiennamen-Spalten zuordnen
   if (
     candidate.includes('nachname') ||
     candidate.includes('nname') ||
@@ -666,10 +749,11 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'lastName';
   }
-  if (candidate.includes('anrede') || candidate === 'anr' || candidate.startsWith('anr ') || candidate.includes('titel')) {
-    return 'title';
-  }
+  // Jobtitel / Position VOR allgemeinem Titel/Anrede prüfen ("Jobtitel" -> jobTitle, nicht title)
   if (
+    candidate.includes('jobtitel') ||
+    candidate.includes('job title') ||
+    candidate.includes('jobtitle') ||
     candidate.includes('beruf') ||
     candidate.includes('tätig') ||
     candidate.includes('taetig') ||
@@ -678,19 +762,33 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'jobTitle';
   }
+  // Titel / Anrede nur ohne "job"-Bezug erkennen
+  if (
+    !candidate.includes('job') &&
+    (candidate.includes('anrede') ||
+      candidate === 'anr' ||
+      candidate.startsWith('anr ') ||
+      /\btitel\b/.test(candidate))
+  ) {
+    return 'title';
+  }
+  // Abteilungs-Spalten und gängige Abkürzung "abt" erkennen
   if (candidate.includes('abteilung') || candidate === 'abt' || candidate.startsWith('abt ')) {
     return 'department';
   }
+  // Mobiltelefon strikt mit Wortgrenze und Ausschluss von "Immobilien" erkennen
   if (
-    candidate.includes('mobil') ||
-    candidate.includes('handy') ||
-    candidate.includes('funk') ||
-    candidate.includes('cell') ||
-    candidate === 'mob' ||
-    candidate.startsWith('mob ')
+    !candidate.includes('immobil') &&
+    (/\bmobil/.test(candidate) ||
+      candidate.includes('handy') ||
+      /\bfunk/.test(candidate) ||
+      /\bcell\b/.test(candidate) ||
+      candidate === 'mob' ||
+      candidate.startsWith('mob '))
   ) {
     return 'mobile';
   }
+  // Private Telefonnummern anhand typischer Privat-Indikatoren zuordnen
   if (
     candidate.includes('home phone') ||
     candidate.includes('privat') ||
@@ -700,6 +798,7 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'homePhone';
   }
+  // Geschäftliche Telefon- oder Faxnummern (Fax bleibt geschäftlich) zuordnen
   if (
     candidate.includes('telefon') ||
     candidate.includes('phone') ||
@@ -707,7 +806,8 @@ function matchNormalizedAlias(candidate: string): MappableField {
     candidate.includes('telg') ||
     candidate.includes('tel g') ||
     candidate.includes('durchwahl') ||
-    candidate.includes('fax') ||
+    /\bfax\b/.test(candidate) ||
+    candidate.includes('telefax') ||
     candidate === 'tel' ||
     candidate.startsWith('tel ') ||
     candidate === 'fon' ||
@@ -715,6 +815,7 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'businessPhone';
   }
+  // Firmen-/Organisations- und Arbeitgeber-Spalten zuordnen
   if (
     candidate.includes('firma') ||
     candidate.includes('company') ||
@@ -725,6 +826,7 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'company';
   }
+  // Straßen- und Hausnummern-Spalten (werden später in streetParts kombiniert) zuordnen
   if (
     candidate.includes('straß') ||
     candidate.includes('strass') ||
@@ -738,17 +840,20 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'street';
   }
+  // Postleitzahl-Spalten zuordnen
   if (candidate.includes('plz') || candidate.includes('postl') || candidate.includes('zip')) {
     return 'postalCode';
   }
+  // Orts-/Stadt-Spalten zuordnen
   if (
     candidate === 'ort' ||
     candidate === 'stadt' ||
     candidate.includes('wohnort') ||
-    candidate.includes('stadt')
+    /\bstadt\b/.test(candidate)
   ) {
     return 'city';
   }
+  // Geburtstags-Spalten inklusive Kurzform "geb" zuordnen
   if (
     candidate.includes('geburt') ||
     candidate.includes('gebdat') ||
@@ -758,19 +863,27 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'birthday';
   }
-  if (candidate.includes('homepage') || candidate.includes('website') || candidate.includes('webseite') || candidate.includes('url')) {
+  // Website-/URL-Spalten zuordnen
+  if (
+    candidate.includes('homepage') ||
+    candidate.includes('website') ||
+    candidate.includes('webseite') ||
+    /\burl\b/.test(candidate)
+  ) {
     return 'website';
   }
+  // Notizen mit Wortgrenze für "geschl", damit "Abgeschlossen" niemals hier landet
   if (
     candidate.includes('bemerk') ||
     candidate.includes('notiz') ||
     candidate.includes('kdnr') ||
     candidate.includes('kundennum') ||
-    candidate.includes('geschl') ||
+    /\bgeschl(?:echt)?\b/.test(candidate) ||
     candidate.includes('kommentar')
   ) {
     return 'notes';
   }
+  // Profilbild-Spalten zuordnen
   if (candidate.includes('photo') || candidate.includes('foto') || candidate.includes('avatar')) {
     return 'photoUrl';
   }
@@ -778,14 +891,23 @@ function matchNormalizedAlias(candidate: string): MappableField {
   return 'ignore';
 }
 
+/**
+ * Ordnet eine rohe Tabellenüberschrift unter Berücksichtigung optionaler Personen-Nummern zu.
+ * @param rawHeader Roher Spaltenname.
+ * @param ignoreNumberSuffix Wenn `true`, wird eine führende/nachgestellte Personennummer abgestreift.
+ * @returns Erkanntes Kontakt-Zielfeld.
+ */
 export function matchHeaderToField(rawHeader: string, ignoreNumberSuffix = false): MappableField {
   const parsed = parseHeaderIndex(rawHeader);
+  // Leere Überschriften ignorieren
   if (!parsed.normalizedFull) return 'ignore';
 
+  // Sowohl Gesamt- als auch Basis-Überschrift gegen Nicht-Kontakt-Regeln absichern
   if (isIgnoredNonContactHeader(parsed.normalizedFull) || isIgnoredNonContactHeader(parsed.baseHeader)) {
     return 'ignore';
   }
 
+  // Wenn die Suffixnummer Teil des Feldnamens sein kann (z. B. "E-Mail 2", "Telefon 2"), zuerst exakt prüfen
   if (!ignoreNumberSuffix) {
     const exactFull = matchNormalizedAlias(parsed.normalizedFull);
     if (exactFull !== 'ignore') {
@@ -799,6 +921,9 @@ export function matchHeaderToField(rawHeader: string, ignoreNumberSuffix = false
 /**
  * Erkennt automatisch, ob eine Tabelle mehrere nummerierte Personen pro Zeile enthält
  * (z. B. "Vname 1", "geb 1", "Beruf 1", "Vname 2", "geb 2", "Beruf 2").
+ * @param headers Liste der Spaltenüberschriften.
+ * @param mapping Vorläufiges Spalten-Mapping.
+ * @returns Strukturinformation über erkannte Personengruppen je Spalte.
  */
 export function detectTablePersonGroups(
   headers: string[],
@@ -808,16 +933,20 @@ export function detectTablePersonGroups(
   const coreIndicesByField = new Map<MappableField, Set<number>>();
   const allIndices = new Set<number>();
 
+  // Alle Spalten nach Personen-Suffix/Präfix untersuchen
   headers.forEach((h, idx) => {
     const field = mapping[idx];
+    // Ignorierte oder ungemappte Spalten gehören zu keiner Personengruppe
     if (!field || field === 'ignore') {
       columnPersonIndex[idx] = null;
       return;
     }
     const { personIndex } = parseHeaderIndex(h || '');
     columnPersonIndex[idx] = personIndex;
+    // Spalten mit erkannter Personennummer den jeweiligen Gruppen zuordnen
     if (personIndex !== null) {
       allIndices.add(personIndex);
+      // Nur Kern-Personenfelder (Name, Geburtstag, Beruf) lösen den Multi-Personen-Modus aus
       if (PERSON_CORE_FIELDS.has(field)) {
         const set = coreIndicesByField.get(field) ?? new Set<number>();
         set.add(personIndex);
@@ -827,13 +956,16 @@ export function detectTablePersonGroups(
   });
 
   let isMultiPerson = false;
+  // Multi-Personen-Modus nur aktivieren, wenn ein Kernfeld >= 2 Indizes oder Index >= 2 trägt
   for (const set of coreIndicesByField.values()) {
+    // Mindestens zwei verschiedene Personennummern oder explizite Person 2+ bestätigen Multi-Personen-Tabelle
     if (set.size >= 2 || Array.from(set).some((n) => n >= 2)) {
       isMultiPerson = true;
       break;
     }
   }
 
+  // Erkannte Personenindizes aufsteigend sortieren, sofern Multi-Personen-Modus aktiv ist
   const personIndices = isMultiPerson
     ? Array.from(allIndices).sort((a, b) => a - b)
     : [];
@@ -845,11 +977,19 @@ export function detectTablePersonGroups(
   };
 }
 
+/**
+ * Leitet ein Kontaktfeld aus Beispielwerten einer Spalte ohne aussagekräftige Überschrift ab.
+ * @param values Stichprobe der Spaltenwerte.
+ * @param usedFields Bereits belegte Zielfelder derselben Personengruppe.
+ * @returns Abgeleitetes Zielfeld oder `'ignore'`.
+ */
 function inferFieldFromSamples(values: string[], usedFields: Set<MappableField>): MappableField {
+  // Alle Beispielzellen trimmen und leere Werte ausklammern
   const nonEmpty = values.map((v) => v.trim()).filter(Boolean);
+  // Spalten ohne Beispielwerte bleiben unzugeordnet
   if (nonEmpty.length === 0) return 'ignore';
 
-  // IBAN-, Währungs- oder SF-Spalten niemals zuordnen
+  // IBAN-, Währungs- oder SF-Spalten anhand eines 40%-Schwellenwerts niemals zuordnen
   const nonContactCount = nonEmpty.filter(
     (v) => isIbanValue(v) || isCurrencyOrNumericCodeValue(v),
   ).length;
@@ -857,11 +997,13 @@ function inferFieldFromSamples(values: string[], usedFields: Set<MappableField>)
     return 'ignore';
   }
 
+  // Mehrheitlich gültige E-Mail-Adressen auf email bzw. email2 abbilden
   const emailCount = nonEmpty.filter((v) => isValidEmail(v)).length;
   if (emailCount >= Math.max(1, Math.floor(nonEmpty.length * 0.5))) {
     return usedFields.has('email') ? 'email2' : 'email';
   }
 
+  // Bild-URLs (.jpg, .png, ...) bevorzugt dem Profilfoto-Feld zuordnen
   const photoUrlCount = nonEmpty.filter((v) =>
     /^https?:\/\/.+\.(?:jpg|jpeg|png|webp|gif)(?:\?.*)?$/i.test(v),
   ).length;
@@ -869,6 +1011,7 @@ function inferFieldFromSamples(values: string[], usedFields: Set<MappableField>)
     return 'photoUrl';
   }
 
+  // Sonstige Web-URLs als Website vorschlagen
   const urlCount = nonEmpty.filter((v) => /^(?:https?:\/\/|www\.)/i.test(v)).length;
   if (urlCount >= Math.max(1, Math.floor(nonEmpty.length * 0.5)) && !usedFields.has('website')) {
     return 'website';
@@ -880,6 +1023,7 @@ function inferFieldFromSamples(values: string[], usedFields: Set<MappableField>)
     return !usedFields.has('birthday') ? 'birthday' : 'ignore';
   }
 
+  // Plausible Rufnummern anhand typischer Mobilvorwahlen oder bereits belegter Geschäftsnummer einordnen
   const phoneCount = nonEmpty.filter((v) => isPlausiblePhoneValue(v)).length;
   if (phoneCount >= Math.max(1, Math.floor(nonEmpty.length * 0.5))) {
     const looksMobile = nonEmpty.some((v) => /^(?:\+49|0049|0)\s*1[567]/.test(v));
@@ -887,11 +1031,13 @@ function inferFieldFromSamples(values: string[], usedFields: Set<MappableField>)
     return usedFields.has('businessPhone') ? 'mobile' : 'businessPhone';
   }
 
+  // Reine 5-stellige Zahlenblöcke als deutsche Postleitzahl vorschlagen
   const plzCount = nonEmpty.filter((v) => /^\d{5}$/.test(v)).length;
   if (plzCount >= Math.max(1, Math.floor(nonEmpty.length * 0.6)) && !usedFields.has('postalCode')) {
     return 'postalCode';
   }
 
+  // Rechtsformen (GmbH, AG, ...) in Stichproben identifizieren Firmennamen
   const companyCount = nonEmpty.filter((v) =>
     /(?:gmbh|ag\b|kg\b|ug\b|inc\.|ltd\.|llc|corp\.|e\.v\.|mbh)/i.test(v),
   ).length;
@@ -902,6 +1048,7 @@ function inferFieldFromSamples(values: string[], usedFields: Set<MappableField>)
   // Name-Heuristik nur für reine Textwerte ohne Ziffern
   const pureNameWords = nonEmpty.filter((v) => /^[A-ZÄÖÜ][a-zäöüß-]+(?:\s+[A-ZÄÖÜ][a-zäöüß-]+)*$/.test(v));
   if (pureNameWords.length >= Math.max(1, Math.floor(nonEmpty.length * 0.6))) {
+    // Noch kein Namensfeld belegt: bei überwiegend mehrteiligen Werten fullName, sonst firstName
     if (!usedFields.has('fullName') && !usedFields.has('firstName')) {
       const twoWords = pureNameWords.filter((v) => v.includes(' ')).length;
       if (twoWords >= Math.max(1, Math.floor(nonEmpty.length * 0.5))) {
@@ -909,6 +1056,7 @@ function inferFieldFromSamples(values: string[], usedFields: Set<MappableField>)
       }
       return 'firstName';
     } else if (usedFields.has('firstName') && !usedFields.has('lastName')) {
+      // Zweite reine Namensspalte nach Vorname als Nachname vorschlagen
       return 'lastName';
     }
   }
@@ -916,12 +1064,22 @@ function inferFieldFromSamples(values: string[], usedFields: Set<MappableField>)
   return 'ignore';
 }
 
+/**
+ * Erstellt einen intelligenten Spalten-Mapping-Vorschlag für eine Tabelle.
+ * Verhindert das Umbiegen von Fax/Telefax sowie von "Telefon 2", sofern in derselben
+ * Personengruppe eine dedizierte Mobil-Spalte vorhanden ist.
+ * @param headers Spaltenüberschriften.
+ * @param sampleRows Stichproben der Datenzeilen.
+ * @param hasHeaderRow Gibt an, ob die erste Zeile echte Spaltentitel enthält.
+ * @returns Zuordnung von Spaltenindex auf Zielfeld.
+ */
 export function suggestColumnMapping(
   headers: string[],
   sampleRows: string[][],
   hasHeaderRow: boolean,
 ): Record<number, MappableField> {
   const mapping: Record<number, MappableField> = {};
+  // Maximale Spaltenanzahl aus Überschriften und Stichprobenzeilen bestimmen
   const colCount = Math.max(
     headers.length,
     ...sampleRows.map((r) => r.length),
@@ -931,6 +1089,7 @@ export function suggestColumnMapping(
   // Vorab prüfen, ob Multi-Personen-Spalten (z. B. Vname 1 + Vname 2) existieren
   const preliminary: Record<number, MappableField> = {};
   if (hasHeaderRow) {
+    // Jede Spaltenüberschrift ohne Nummernsuffix vormappen, um Personengruppen zu erkennen
     for (let i = 0; i < colCount; i++) {
       if (headers[i]) {
         preliminary[i] = matchHeaderToField(headers[i], true);
@@ -941,25 +1100,53 @@ export function suggestColumnMapping(
     ? detectTablePersonGroups(headers, preliminary)
     : { isMultiPerson: false, personIndices: [], columnPersonIndex: {} };
 
+  // Vorab je Personengruppe erfassen, ob weiter rechts eine echte Mobil-Spalte existiert
+  const mobileGroups = new Set<number | 'global'>();
+  if (hasHeaderRow) {
+    // Alle Spalten nach expliziten Mobil-Überschriften scannen
+    for (let i = 0; i < colCount; i++) {
+      const candidate = matchHeaderToField(headers[i] ?? '', personGroups.isMultiPerson);
+      if (candidate === 'mobile') {
+        const groupKey = personGroups.isMultiPerson
+          ? (personGroups.columnPersonIndex[i] ?? 'global')
+          : 'global';
+        mobileGroups.add(groupKey);
+      }
+    }
+  }
+
   const usedGlobal = new Set<MappableField>();
   const usedByPerson = new Map<number, Set<MappableField>>();
 
+  // Alle Spalten einzeln durchgehen und ohne Konflikte zuordnen
   for (let i = 0; i < colCount; i++) {
     let field: MappableField = 'ignore';
     const rawHeader = headers[i] ?? '';
     const pIdx = personGroups.isMultiPerson ? personGroups.columnPersonIndex[i] ?? null : null;
+    const groupKey: number | 'global' = pIdx !== null ? pIdx : 'global';
     const used =
       pIdx !== null
         ? (usedByPerson.get(pIdx) ?? new Set<MappableField>())
         : usedGlobal;
 
+    // Wenn eine echte Kopfzeile vorliegt, zuerst anhand der Spaltenüberschrift mappen
     if (hasHeaderRow && rawHeader.trim()) {
       const candidate = matchHeaderToField(rawHeader, personGroups.isMultiPerson);
+      const isFaxHeader = /\bfax\b|telefax/i.test(rawHeader);
+      // Konflikte bei wiederholten E-Mail- oder Telefon-Spalten innerhalb derselben Gruppe auflösen
       if (candidate !== 'ignore') {
         if (candidate === 'email' && used.has('email')) {
           field = 'email2';
         } else if (candidate === 'businessPhone' && used.has('businessPhone')) {
-          field = used.has('mobile') ? 'homePhone' : 'mobile';
+          // Fax/Telefax niemals auf Mobil oder Privat umbiegen
+          if (isFaxHeader) {
+            field = 'businessPhone';
+          } else if (mobileGroups.has(groupKey)) {
+            // Wenn in derselben Gruppe eine echte Mobil-Spalte wartet, Telefon 2 auf Privat oder Geschäft belassen
+            field = used.has('homePhone') ? 'businessPhone' : 'homePhone';
+          } else {
+            field = used.has('mobile') ? 'homePhone' : 'mobile';
+          }
         } else {
           field = candidate;
         }
@@ -969,10 +1156,12 @@ export function suggestColumnMapping(
     // Beispielwert-Heuristik NUR bei fehlender oder generischer Überschrift (z. B. "Spalte 1") anwenden.
     // Unbekannte Abkürzungen wie "SF-Nr", "IBAN", "Tarif", "Vertragsbeginn" bleiben bewusst auf "ignore"!
     if (field === 'ignore' && (!hasHeaderRow || isGenericHeaderName(rawHeader))) {
+      // Bis zu 6 Beispielzeilen für die aktuelle Spalte extrahieren
       const samples = sampleRows.slice(0, 6).map((r) => r[i] ?? '');
       field = inferFieldFromSamples(samples, used);
     }
 
+    // Belegte Felder pro Personengruppe bzw. global festhalten
     if (field !== 'ignore') {
       used.add(field);
       if (pIdx !== null) {
@@ -985,6 +1174,13 @@ export function suggestColumnMapping(
   return mapping;
 }
 
+/**
+ * Analysiert eine CSV-, TSV- oder Excel-Datei (.xlsx/.xls/.ods) in eine Vorschau
+ * inklusive Encoding-Reparatur, Datumsformatierung (`yyyy-mm-dd`) und Mapping-Vorschlag.
+ * @param buffer Roher Dateipuffer.
+ * @param fileName Ursprünglicher Dateiname.
+ * @returns Vollständige `TabularInspection` mit allen nicht-leeren Blättern.
+ */
 export function inspectTabularBuffer(
   buffer: ArrayBuffer | Uint8Array,
   fileName: string,
@@ -992,6 +1188,7 @@ export function inspectTabularBuffer(
   const ext = fileName.toLowerCase().split('.').pop() || '';
   const isCsv = ext === 'csv' || ext === 'tsv';
 
+  // Textbasierte CSV/TSV-Dateien zuerst zeichensatzsicher dekodieren und per PapaParse zerlegen
   if (isCsv) {
     const decoded = decodeTextBuffer(buffer);
     const cleaned = decoded.text.trim();
@@ -1003,6 +1200,7 @@ export function inspectTabularBuffer(
         })
       : { data: [] };
 
+    // Alle CSV-Zellen einheitlich in getrimmte Strings umwandeln
     const rows = (parsed.data ?? []).map((r) => r.map((c) => (c == null ? '' : String(c).trim())));
     const headers = rows[0] ?? [];
     const dataRows = rows.slice(1);
@@ -1024,21 +1222,53 @@ export function inspectTabularBuffer(
     };
   }
 
-  const workbook = XLSX.read(buffer, { type: 'array' });
+  // Excel-/Calc-Arbeitsmappen mit cellDates auslesen, damit echte Datumszellen eindeutig als Date erkannt werden
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
   const sheets: SheetPreview[] = [];
 
+  // Jedes Tabellenblatt prüfen und nicht-leere Zeilen in Vorschau übernehmen
   for (const sheetName of workbook.SheetNames) {
     const sheet = workbook.Sheets[sheetName];
+    // Nicht vorhandene Blatt-Referenzen überspringen
     if (!sheet) continue;
+    // Rohe Werte (für echte Date-Objekte) und formatierte Strings (z. B. führende Nullen bei PLZ) kombinieren
     const rawMatrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      defval: '',
+      raw: true,
+    });
+    const formattedMatrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
       header: 1,
       defval: '',
       raw: false,
     });
+    // Matrix zeilen- und zellenweise normalisieren und komplett leere Zeilen herausfiltern
     const rows = rawMatrix
-      .map((r) => (Array.isArray(r) ? r.map((c) => (c == null ? '' : String(c).trim())) : []))
+      .map((r, rIdx) => {
+        // Ungültige Nicht-Array-Zeilen sicher als leere Zeile behandeln
+        if (!Array.isArray(r)) return [];
+        const fmtRow = Array.isArray(formattedMatrix[rIdx]) ? formattedMatrix[rIdx] : [];
+        const maxLen = Math.max(r.length, fmtRow.length);
+        const cells: string[] = [];
+        // Jede Spaltenzelle zusammenführen: Date -> YYYY-MM-DD, sonst formatierter String
+        for (let cIdx = 0; cIdx < maxLen; cIdx++) {
+          const rawCell = r[cIdx];
+          if (rawCell instanceof Date && !Number.isNaN(rawCell.getTime())) {
+            // SheetJS erzeugt Excel-Datumszellen lokalzeitbezogen; getFullYear/getMonth/getDate liefert exakt das Zell-Datum
+            const yyyy = String(rawCell.getFullYear()).padStart(4, '0');
+            const mm = String(rawCell.getMonth() + 1).padStart(2, '0');
+            const dd = String(rawCell.getDate()).padStart(2, '0');
+            cells.push(`${yyyy}-${mm}-${dd}`);
+          } else {
+            const fmtCell = fmtRow[cIdx] ?? rawCell;
+            cells.push(fmtCell == null ? '' : String(fmtCell).trim());
+          }
+        }
+        return cells;
+      })
       .filter((r) => r.some((cell) => cell !== ''));
 
+    // Komplett leere Arbeitsblätter nicht in der Vorschau anzeigen
     if (rows.length === 0) continue;
 
     const headers = rows[0] ?? [];
@@ -1062,6 +1292,13 @@ export function inspectTabularBuffer(
   };
 }
 
+/**
+ * Bereitet bereits extrahierte Rohtabellen (z. B. aus Access .accdb/.mdb) für das Spalten-Mapping auf.
+ * @param fileName Ursprünglicher Dateiname.
+ * @param rawSheets Rohe Tabellenblätter mit Namen und Zeilenmatrix.
+ * @param fileKind Dateikategorie (`accdb`, `excel`, `csv`).
+ * @returns Aufbereitete `TabularInspection`.
+ */
 export function inspectRawSheets(
   fileName: string,
   rawSheets: Array<{ name: string; rows: string[][] }>,
@@ -1069,10 +1306,13 @@ export function inspectRawSheets(
 ): TabularInspection {
   const sheets: SheetPreview[] = [];
 
+  // Alle gelieferten Tabellen bereinigen und Mapping vorschlagen
   for (const raw of rawSheets) {
+    // Zellen trimmen und vollständig leere Tabellenzeilen entfernen
     const rows = raw.rows
       .map((r) => r.map((c) => (c == null ? '' : String(c).trim())))
       .filter((r) => r.some((cell) => cell !== ''));
+    // Leere Access-/Tabellenblätter überspringen
     if (rows.length === 0) continue;
 
     const headers = rows[0] ?? [];
@@ -1095,6 +1335,7 @@ export function inspectRawSheets(
   };
 }
 
+/** Zwischenspeicher zum Aufsammeln mehrerer Spalten einer Tabellenzeile vor der Kontakt-Erzeugung. */
 interface RowAccumulator {
   mapped: Partial<Record<Exclude<MappableField, 'ignore'>, string>>;
   streetParts: string[];
@@ -1103,6 +1344,10 @@ interface RowAccumulator {
   phones: ContactPhone[];
 }
 
+/**
+ * Erstellt einen leeren Zeilen-Akkumulator.
+ * @returns Frischer `RowAccumulator`.
+ */
 function createAccumulator(): RowAccumulator {
   return {
     mapped: {},
@@ -1113,38 +1358,60 @@ function createAccumulator(): RowAccumulator {
   };
 }
 
+/**
+ * Schreibt einen einzelnen Zellwert in das zugeordnete Zielfeld eines Zeilen-Akkumulators.
+ * Filtert bei Telefonfeldern auch Buchstaben-Strings wie "Vertrag Nr. 1234567" sauber aus.
+ * @param acc Ziel-Akkumulator.
+ * @param field Zugeordnetes Zielfeld.
+ * @param val Bereinigter Zellwert.
+ * @param headerLabel Optionale Spaltenüberschrift zur Kennzeichnung von Notizen.
+ */
 function applyCellToAccumulator(
   acc: RowAccumulator,
   field: Exclude<MappableField, 'ignore'>,
   val: string,
   headerLabel?: string,
 ): void {
+  // E-Mail-Felder direkt sammeln; Telefonfelder vorab gegen IBAN/Datum/Text absichern; Straße und Notizen akkumulieren
   if (field === 'email' || field === 'email2') {
     acc.emails.push({ address: val });
   } else if (field === 'mobile') {
-    if (!isIbanValue(val) && !isDateLikeValue(val) && !isCurrencyOrNumericCodeValue(val)) {
+    // Ungültige Zellinhalte wie IBANs oder Vertragstexte nicht als Mobilnummer übernehmen
+    if (!isInvalidPhoneCell(val)) {
       acc.phones.push({ number: val, type: 'mobile' });
     }
   } else if (field === 'businessPhone') {
-    if (!isIbanValue(val) && !isDateLikeValue(val) && !isCurrencyOrNumericCodeValue(val)) {
+    if (!isInvalidPhoneCell(val)) {
       acc.phones.push({ number: val, type: 'business' });
     }
   } else if (field === 'homePhone') {
-    if (!isIbanValue(val) && !isDateLikeValue(val) && !isCurrencyOrNumericCodeValue(val)) {
+    if (!isInvalidPhoneCell(val)) {
       acc.phones.push({ number: val, type: 'home' });
     }
   } else if (field === 'street') {
+    // Getrennte Straßen- und Hausnummern-Spalten später mit Leerzeichen verbinden
     acc.streetParts.push(val);
   } else if (field === 'notes') {
+    // Spezifische Quellspalten wie "KdNr" im Notizblock mit Spaltennamen präfixieren
     const cleanLabel = headerLabel?.trim();
     const isGenericNote =
       !cleanLabel || /^(?:notiz(?:en)?|bem(?:erkung(?:en)?)?|notes?|comment|info)$/i.test(cleanLabel);
     acc.noteParts.push(isGenericNote ? val : `${cleanLabel}: ${val}`);
   } else if (!acc.mapped[field]) {
+    // Übrige Skalarfelder (Vorname, Nachname, Firma, ...) beim ersten Vorkommen setzen
     acc.mapped[field] = val;
   }
 }
 
+/**
+ * Kombiniert einen primären Personen-Akkumulator mit optionalen gemeinsamen Zeilendaten
+ * (Adresse, Firma, gemeinsame Notizen) zu einem normalisierten Kontakt.
+ * @param primary Personenbezogener Akkumulator.
+ * @param shared Gemeinsamer Akkumulator derselben Zeile oder `null`.
+ * @param sourceFile Name der Quelldatei.
+ * @param defaultCountryCode Optionale Standard-Landesvorwahl.
+ * @returns Normalisierter `Contact` oder `null`, falls keine verwertbaren Felder vorliegen.
+ */
 function accumulatorToContact(
   primary: RowAccumulator,
   shared: RowAccumulator | null,
@@ -1158,10 +1425,12 @@ function accumulatorToContact(
   const streetParts =
     primary.streetParts.length > 0 ? primary.streetParts : (shared?.streetParts ?? []);
   const street = streetParts.join(' ').trim() || undefined;
+  // Zusammengeführte Straßen- und Hausnummernteile übernehmen, falls vorhanden
   if (street) mapped.street = street;
 
   const noteParts = [...(shared?.noteParts ?? []), ...primary.noteParts];
   const notes = noteParts.length > 0 ? noteParts.join('\n') : undefined;
+  // Mehrere Notiz-Spalten mehrzeilig verbinden
   if (notes) mapped.notes = notes;
 
   const emails = [...primary.emails, ...(shared?.emails ?? [])];
@@ -1169,9 +1438,11 @@ function accumulatorToContact(
 
   const hasAny =
     Object.keys(mapped).length > 0 || emails.length > 0 || phones.length > 0;
+  // Zeilen komplett ohne verwertbare Kontaktfelder überspringen
   if (!hasAny) return null;
 
   const addresses: ContactAddress[] = [];
+  // Geschäftsadresse anlegen, sobald mindestens eine Adresskomponente belegt ist
   if (mapped.street || mapped.postalCode || mapped.city || mapped.state || mapped.country) {
     addresses.push({
       type: 'business',
@@ -1200,6 +1471,7 @@ function accumulatorToContact(
       photoUrl: mapped.photoUrl,
       birthday: mapped.birthday,
       notes: mapped.notes,
+      // Kategorien-String in bereinigtes Array aufspalten
       categories: mapped.categories
         ? mapped.categories
             .split(/[;,]/)
@@ -1212,6 +1484,17 @@ function accumulatorToContact(
   );
 }
 
+/**
+ * Erzeugt aus einer tabellarischen Matrix und dem gewählten Spalten-Mapping fertige Kontakte.
+ * Spaltet erkannte Multi-Personen-Zeilen (z. B. Ehepartner) automatisch in einzelne Kontakte auf.
+ * @param rows Gesamte Zeilenmatrix inklusive optionaler Kopfzeile.
+ * @param mapping Zuordnung Spaltenindex -> Zielfeld.
+ * @param hasHeaderRow Gibt an, ob `rows[0]` Überschriften enthält.
+ * @param sourceFile Name der Quelldatei.
+ * @param defaultCountryCode Optionale Standard-Landesvorwahl.
+ * @param explicitHeaders Optional explizit übergebene Überschriften.
+ * @returns Liste normalisierter Kontakte.
+ */
 export function buildContactsFromTable(
   rows: string[][],
   mapping: Record<number, MappableField>,
@@ -1228,6 +1511,7 @@ export function buildContactsFromTable(
     ? detectTablePersonGroups(headers, mapping)
     : { isMultiPerson: false, personIndices: [], columnPersonIndex: {} };
 
+  // Aktive Spaltenzuordnungen einmalig filtern und vorbereiten
   const entries = Object.entries(mapping)
     .filter(([, field]) => field !== 'ignore')
     .map(([colStr, field]) => ({
@@ -1236,15 +1520,20 @@ export function buildContactsFromTable(
       header: headers[Number(colStr)],
     }));
 
+  // Jede Datenzeile je nach Tabellentyp als Einzel- oder Multi-Personen-Datensatz auswerten
   for (const row of dataRows) {
+    // Standardfall (1 Person pro Zeile): alle gemappten Zellen in einen gemeinsamen Akkumulator schreiben
     if (!personGroups.isMultiPerson) {
       const acc = createAccumulator();
+      // Alle aktiven Spalten der Zeile einsammeln
       for (const { idx, field, header } of entries) {
         const val = (row[idx] ?? '').trim();
+        // Leere Zellen auslassen
         if (!val) continue;
         applyCellToAccumulator(acc, field, val, header);
       }
       const contact = accumulatorToContact(acc, null, sourceFile, defaultCountryCode);
+      // Nur gefüllte Kontakte übernehmen
       if (contact) contacts.push(contact);
       continue;
     }
@@ -1252,14 +1541,18 @@ export function buildContactsFromTable(
     // Multi-Personen-Zeile (z. B. Vname 1 / Vname 2, geb 1 / geb 2, Beruf 1 / Beruf 2)
     const sharedAcc = createAccumulator();
     const personAccs = new Map<number, RowAccumulator>();
+    // Für jede erkannte Personennummer (1, 2, ...) einen separaten Akkumulator vorbereiten
     for (const pIdx of personGroups.personIndices) {
       personAccs.set(pIdx, createAccumulator());
     }
 
+    // Zellen entweder dem gemeinsamen Block oder dem jeweiligen Personen-Index zuordnen
     for (const { idx, field, header } of entries) {
       const val = (row[idx] ?? '').trim();
+      // Leere Zellen ignorieren
       if (!val) continue;
       const pIdx = personGroups.columnPersonIndex[idx] ?? null;
+      // Spalten ohne Personennummer (z. B. Adresse, Firma, KdNr) gelten für alle Personen der Zeile
       if (pIdx === null) {
         applyCellToAccumulator(sharedAcc, field, val, header);
       } else {
@@ -1269,8 +1562,10 @@ export function buildContactsFromTable(
     }
 
     let createdForRow = 0;
+    // Für jede gefüllte Person innerhalb der Zeile einen eigenständigen Kontakt anlegen
     for (const pIdx of personGroups.personIndices) {
       const pAcc = personAccs.get(pIdx);
+      // Fehlende Gruppen-Map defensiv überspringen
       if (!pAcc) continue;
       const hasPersonOwnData =
         Object.keys(pAcc.mapped).length > 0 ||
@@ -1278,9 +1573,11 @@ export function buildContactsFromTable(
         pAcc.phones.length > 0 ||
         pAcc.streetParts.length > 0 ||
         pAcc.noteParts.length > 0;
+      // Unausgefüllte Zweit-/Drittpersonen (z. B. kein Ehepartner in dieser Zeile) überspringen
       if (!hasPersonOwnData) continue;
 
       const contact = accumulatorToContact(pAcc, sharedAcc, sourceFile, defaultCountryCode);
+      // Kontakt speichern und Zähler erhöhen, um späteren Fallback zu steuern
       if (contact) {
         contacts.push(contact);
         createdForRow++;
@@ -1297,6 +1594,10 @@ export function buildContactsFromTable(
   return contacts;
 }
 
+/**
+ * Erzeugt den Textinhalt einer Muster-CSV-Datei (Semikolon-getrennt mit UTF-8-BOM) zum Ausprobieren.
+ * @returns Muster-CSV als String.
+ */
 export function createSampleCsvText(): string {
   const rows = [
     [
@@ -1357,9 +1658,14 @@ export function createSampleCsvText(): string {
       'Angebot Q2 angefragt',
     ],
   ];
+  // UTF-8 BOM voranstellen und jede Zeile mit maskierten Semikolon-Zellen verketten
   return '\uFEFF' + rows.map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(';')).join('\r\n');
 }
 
+/**
+ * Erzeugt eine binäre Muster-Excel-Datei (.xlsx) zum schnellen Testen des Imports.
+ * @returns Excel-Arbeitsmappe als `Uint8Array`.
+ */
 export function createSampleExcelBuffer(): Uint8Array {
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet([

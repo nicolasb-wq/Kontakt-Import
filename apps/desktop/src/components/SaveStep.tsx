@@ -1,4 +1,20 @@
-import { useRef, useState } from 'react';
+/**
+ * @file SaveStep.tsx
+ * @description Schritt 3 des 3-Schritt-Assistenten: Ziel-Synchronisation und Exportzentrum.
+ * Ermöglicht das direkte Übertragen der ausgewählten Kontakte nach Microsoft 365 / Outlook.com
+ * (Graph API), ins lokale Windows Outlook Classic (COM-Bridge) oder ins Demo-Konto – inklusive
+ * Zielordner-Auswahl/-Erstellung, Zusatzkategorien, Live-Fortschritt, Abbruch, Abschlussbericht
+ * und 1-Klick-Undo. Stellt außerdem direkten E-Mail-Versand (SMTP/Desktop) sowie sieben lokale
+ * Datei-Exporte (vCard 2.1/3.0/4.0, Einzel-vCard-ZIP, Excel, Outlook-CSV, Google-CSV, LDIF, PDF)
+ * bereit.
+ * Wichtigkeit: Bildet den produktiven Abschluss des Imports und kapselt Abbruchsteuerung sowie
+ * sofortige Fehler- und Rückgängig-Kontrolle.
+ * Zusammenhänge: Wird von `App.tsx` gerendert, nutzt `services/graphClient.ts` (`syncContactsToOutlook`,
+ * `undoOutlookSync`, `sendFallbackEmail`, `saveLocalExport`), Typen aus `@kontakt-import/shared`
+ * sowie Übersetzungen aus `i18n.ts`.
+ */
+
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -36,22 +52,44 @@ import {
   type MicrosoftSession,
 } from '../services/graphClient';
 
+/**
+ * Eingabe-Props für `SaveStep`.
+ * Stellt selektierbare Kontakte, aktive Sitzung, Zielordner und Sync-/Verlaufs-Callbacks aus `App.tsx` bereit.
+ */
 interface SaveStepProps {
+  /** Vollständige Kontaktliste aus Schritt 2 (es werden nur Kontakte mit `selected === true` übertragen). */
   contacts: Contact[];
+  /** Vorhandene Outlook-Bestandskontakte für Smart-Merge-Updates während der Synchronisation. */
   outlookContacts: OutlookExistingContact[];
+  /** Aktive Benutzeroberflächen-Sprache (`de` oder `en`). */
   language: Language;
+  /** Aktive Sitzung (`live`, `local-outlook`, `email-smtp`, `demo`) oder `null`, falls nicht angemeldet. */
   session: MicrosoftSession | null;
+  /** Verfügbare Zielordner des verbundenen Outlook-Kontos. */
   folders: OutlookFolder[];
+  /** Öffnet das `OutlookConnectModal` zum Verknüpfen oder Wechseln eines Kontos. */
   onOpenConnectModal: () => void;
+  /** Startet die Direktverbindung zum lokal installierten Windows Outlook Classic. */
   onLoginLocalOutlook: () => Promise<void>;
+  /** Startet den lokalen Demo-Modus zum risikofreien Testen. */
   onLoginDemo: () => Promise<void>;
+  /** Legt im verbundenen Konto einen neuen Outlook-Kontaktordner an. */
   onCreateFolder: (name: string) => Promise<OutlookFolder>;
+  /** Übergibt einen erfolgreich oder abgebrochen abgeschlossenen Sync-Eintrag an den Verlauf in `App.tsx`. */
   onSyncCompleted: (entry: ImportHistoryEntry) => void;
+  /** Aktualisiert den Verlauf, sobald ein Sync über den 1-Klick-Undo zurückgerollt wurde. */
   onSyncUndone: (entryId: string) => void;
+  /** Kehrt zur Prüfansicht (Schritt 2) zurück. */
   onBack: () => void;
+  /** Setzt den kompletten Assistenten für einen neuen Importlauf zurück. */
   onStartNew: () => void;
 }
 
+/**
+ * Abschluss- und Export-Ansicht zum Übertragen oder Herunterladen der vorbereiteten Kontakte.
+ * @param props Kontaktbestand, aktive Sitzung, Zielordner und Synchronisations-Callbacks aus `App.tsx`.
+ * @returns Gerenderte Zielspeicher-, Fortschritts-, Berichts- und Dateiexport-Ansicht.
+ */
 export function SaveStep({
   contacts,
   outlookContacts,
@@ -67,14 +105,18 @@ export function SaveStep({
   onBack,
   onStartNew,
 }: SaveStepProps) {
+  // Lokalisierte Texte für den Speichern-/Export-Schritt laden
   const t = translations[language].save;
+  // Nur explizit angehakte Kontakte für Sync, E-Mail-Versand und Exporte berücksichtigen
   const selectedContacts = contacts.filter((c) => c.selected);
 
+  // Zustände für Zielordnerauswahl und spontane Ordnererstellung
   const [selectedFolder, setSelectedFolder] = useState<string>(folders[0]?.id || 'default');
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
 
+  // Zustände für Zusatzkategorien, Sync-Fortschritt, Bericht und 1-Klick-Undo
   const [categoriesInput, setCategoriesInput] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -82,9 +124,10 @@ export function SaveStep({
   const [report, setReport] = useState<SyncReport | null>(null);
   const [lastEntry, setLastEntry] = useState<ImportHistoryEntry | null>(null);
   const [isUndoing, setIsUndoing] = useState(false);
+  // Abbruch-Controller für einen laufenden Batch-Sync nach Outlook
   const syncAbortRef = useRef<AbortController | null>(null);
 
-  // Fallback Email & Export Options
+  // Zustände für Fallback-E-Mail-Versand und lokale Exportoptionen
   const [emailTo, setEmailTo] = useState(session?.mode === 'email-smtp' ? session.userEmail : '');
   const [sendingEmail, setSendingEmail] = useState(false);
   const [emailFeedback, setEmailFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -93,8 +136,28 @@ export function SaveStep({
     'fullname',
   );
 
+  // Zielordner automatisch synchronisieren, sobald nach Konto-Wechsel eine neue Ordnerliste eintrifft
+  useEffect(() => {
+    // Prüfen, ob der bisher ausgewählte Ordner in der neuen Liste noch existiert
+    if (!folders.some((f) => f.id === selectedFolder)) {
+      setSelectedFolder(folders[0]?.id || 'default');
+    }
+  }, [folders, selectedFolder]);
+
+  // E-Mail-Zieladresse bei Wechsel in den SMTP-Modus mit der angemeldeten Adresse vorbelegen
+  useEffect(() => {
+    // Vorbelegung nur im direkten E-Mail-SMTP-Modus durchführen
+    if (session?.mode === 'email-smtp' && session.userEmail) {
+      setEmailTo(session.userEmail);
+    }
+  }, [session?.mode, session?.userEmail]);
+
+  /**
+   * Verbindet direkt aus Schritt 3 heraus mit dem lokalen Windows Outlook Classic.
+   */
   const handleLocalOutlookLogin = async () => {
     setAuthError(null);
+    // COM-Login gegen fehlendes Outlook oder IPC-Fehler absichern
     try {
       await onLoginLocalOutlook();
     } catch (err) {
@@ -102,10 +165,15 @@ export function SaveStep({
     }
   };
 
+  /**
+   * Erstellt einen neuen Kontaktordner im verbundenen Outlook-Konto und wählt ihn direkt aus.
+   */
   const handleCreateFolder = async () => {
+    // Leere Ordnernamen vor dem API-Aufruf abfangen
     if (!newFolderName.trim()) return;
     setCreatingFolder(true);
     setAuthError(null);
+    // Ordneranlage absichern und neu erstellte Ordner-ID sofort selektieren
     try {
       const created = await onCreateFolder(newFolderName.trim());
       setSelectedFolder(created.id);
@@ -118,7 +186,12 @@ export function SaveStep({
     }
   };
 
+  /**
+   * Synchronisiert alle ausgewählten Kontakte inklusive Zusatzkategorien in den gewählten Zielordner.
+   * Speichert den Ergebnisbericht sowie den Verlaufseintrag für ein anschließendes 1-Klick-Undo.
+   */
   const handleSyncAll = async () => {
+    // Ohne aktive Ziel-Sitzung keinen Sync anstoßen
     if (!session) return;
     const controller = new AbortController();
     syncAbortRef.current = controller;
@@ -128,14 +201,17 @@ export function SaveStep({
     setLastEntry(null);
     setAuthError(null);
 
+    // Kommagetrennte Zusatzkategorien bereinigen und leere Einträge entfernen
     const extraCategories = categoriesInput
       .split(',')
       .map((c) => c.trim())
       .filter(Boolean);
 
+    // Anzeigenamen des gewählten Zielordners für den Verlaufseintrag ermitteln
     const folderName =
       folders.find((f) => f.id === selectedFolder)?.displayName || 'Kontakte';
 
+    // Batch-Synchronisation ausführen und Fehler sowie Controller-Bereinigung sicherstellen
     try {
       const { report: resReport, historyEntry } = await syncContactsToOutlook({
         session,
@@ -158,17 +234,31 @@ export function SaveStep({
     }
   };
 
+  /**
+   * Bricht den laufenden Übertragungsvorgang über den aktiven `AbortController` sauber ab.
+   */
   const handleStopSync = () => {
     syncAbortRef.current?.abort();
   };
 
+  /**
+   * Macht den letzten Sync rückgängig und markiert ihn nur bei komplett fehlerfreiem Lauf als `undone`.
+   */
   const handleUndoLast = async () => {
+    // Nur bei aktiver Sitzung, vorhandenem Eintrag und noch nicht erfolgtem Undo ausführen
     if (!session || !lastEntry || lastEntry.undone) return;
     setIsUndoing(true);
+    setAuthError(null);
+    // Rückrollvorgang absichern und Teilfehler dem Nutzer transparent melden
     try {
-      await undoOutlookSync(session, lastEntry);
-      setLastEntry({ ...lastEntry, undone: true });
-      onSyncUndone(lastEntry.id);
+      const res = await undoOutlookSync(session, lastEntry);
+      // Nur vollständig erfolgreiche Rollbacks als erledigt abhaken
+      if (res.errors.length === 0) {
+        setLastEntry({ ...lastEntry, undone: true });
+        onSyncUndone(lastEntry.id);
+      } else {
+        setAuthError(t.undoPartialError.replace('{errors}', res.errors.join(' | ')));
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -176,11 +266,17 @@ export function SaveStep({
     }
   };
 
+  /**
+   * Verschickt die ausgewählten Kontakte als `.vcf`-Anhang an die angegebene Empfängeradresse.
+   * @param recipient Ziel-E-Mail-Adresse (aus SMTP-Konto oder manueller Eingabe).
+   */
   const sendEmailToAddress = async (recipient: string) => {
     const clean = recipient.trim();
+    // Leere Zieladresse nicht absenden
     if (!clean) return;
     setSendingEmail(true);
     setEmailFeedback(null);
+    // E-Mail-Versand gegen SMTP-/Netzwerkfehler absichern
     try {
       const res = await sendFallbackEmail({
         to: clean,
@@ -199,6 +295,10 @@ export function SaveStep({
     }
   };
 
+  /**
+   * Verhindert Standard-Submit des Fallback-E-Mail-Formulars und löst den Versand an `emailTo` aus.
+   * @param e Formular-Submit-Ereignis.
+   */
   const handleSendEmail = async (e: React.FormEvent) => {
     e.preventDefault();
     await sendEmailToAddress(emailTo);
@@ -222,7 +322,7 @@ export function SaveStep({
         </button>
       </div>
 
-      {/* Primary Card: Microsoft Graph 1-Click Sync */}
+      {/* Hauptkarte: Direkte Outlook-Synchronisation bzw. Kontoverbindung */}
       <div className="rounded-2xl border border-[#0078d4]/30 bg-white p-6 shadow-sm dark:border-[#4cc2ff]/30 dark:bg-[#1e222a]">
         <div className="flex items-start gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0078d4] text-white">
@@ -236,12 +336,14 @@ export function SaveStep({
           </div>
         </div>
 
+        {/* Authentifizierungs-, Ordner- oder Sync-Fehlermeldung prominent anzeigen */}
         {authError && (
           <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
             {authError}
           </div>
         )}
 
+        {/* Verzweigung nach Sitzungsstatus: nicht angemeldet, E-Mail-SMTP-Direktversand oder Outlook-Sync */}
         {!session ? (
           <div className="mt-5 flex flex-wrap gap-3">
             <button
@@ -281,6 +383,7 @@ export function SaveStep({
                 onClick={() => sendEmailToAddress(session.userEmail)}
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-45"
               >
+                {/* Spinner während des aktiven SMTP-Versands anzeigen */}
                 {sendingEmail ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
@@ -297,6 +400,7 @@ export function SaveStep({
                 {t.switchToOutlookDirect}
               </button>
             </div>
+            {/* Versandbestätigung oder Fehlermeldung im SMTP-Bereich ausgeben */}
             {emailFeedback && (
               <p
                 className={`text-xs font-medium ${
@@ -311,7 +415,7 @@ export function SaveStep({
           </div>
         ) : (
           <div className="mt-6 space-y-5">
-            {/* Folder & Category Options */}
+            {/* Zielordner- & Kategorien-Optionen */}
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
@@ -333,6 +437,7 @@ export function SaveStep({
                   onChange={(e) => setSelectedFolder(e.target.value)}
                   className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0078d4] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 >
+                  {/* Listet alle geladenen Kontaktordner als Zieloptionen auf */}
                   {folders.map((f) => (
                     <option key={f.id} value={f.id}>
                       {f.displayName}
@@ -340,6 +445,7 @@ export function SaveStep({
                   ))}
                 </select>
 
+                {/* Inline-Eingabe zum Anlegen eines neuen Zielordners bei Bedarf einblenden */}
                 {showNewFolder && (
                   <div className="mt-2 flex gap-2">
                     <input
@@ -374,7 +480,7 @@ export function SaveStep({
               </div>
             </div>
 
-            {/* Progress Bar */}
+            {/* Live-Fortschrittsbalken während des Synchronisationslaufs */}
             {isSyncing && progress && (
               <div className="space-y-2 rounded-xl bg-slate-50 p-4 dark:bg-slate-900/60">
                 <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -405,7 +511,7 @@ export function SaveStep({
               </div>
             )}
 
-            {/* Report + 1-Click Undo */}
+            {/* Abschlussbericht inklusive Zähler und 1-Klick-Undo */}
             {report && (
               <div
                 className={`rounded-xl border p-4 ${
@@ -431,6 +537,7 @@ export function SaveStep({
                     />
                     {report.aborted ? t.reportAbortedTitle : t.reportTitle}
                   </div>
+                  {/* 1-Klick-Undo anzeigen, solange ein Verlaufseintrag vorhanden und noch nicht zurückgerollt ist */}
                   {lastEntry && !lastEntry.undone && (
                     <button
                       type="button"
@@ -438,6 +545,7 @@ export function SaveStep({
                       onClick={handleUndoLast}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-50 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-300"
                     >
+                      {/* Dreh-Spinner anzeigen, solange die Rückgängig-Operation läuft */}
                       {isUndoing ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
@@ -448,6 +556,7 @@ export function SaveStep({
                   )}
                 </div>
 
+                {/* Bestätigungshinweis anzeigen, nachdem der letzte Sync rückgängig gemacht wurde */}
                 {lastEntry?.undone && (
                   <p className="mt-2 text-xs font-medium text-amber-800 dark:text-amber-300">
                     ✓ {t.undoneBadge}
@@ -480,8 +589,10 @@ export function SaveStep({
                     <div className="text-[11px] text-slate-500">{t.reportErrors}</div>
                   </div>
                 </div>
+                {/* Einzelne Fehlerzeilen aus dem Sync-Bericht auflisten, falls Fehler aufgetreten sind */}
                 {report.errors.length > 0 && (
                   <ul className="mt-3 space-y-1 text-xs text-red-700 dark:text-red-300">
+                    {/* Durchläuft alle fehlgeschlagenen Kontakte mit Fehlergrund */}
                     {report.errors.map((e) => (
                       <li key={e.contactId}>
                         • {e.displayName}: {e.message}
@@ -499,6 +610,7 @@ export function SaveStep({
                 onClick={handleSyncAll}
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-6 py-3 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
               >
+                {/* Spinner während laufender Synchronisation, sonst Start-Symbol */}
                 {isSyncing ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
@@ -521,6 +633,7 @@ export function SaveStep({
                 {t.stopSync}
               </button>
 
+              {/* Neustart-Schaltfläche erst nach abgeschlossenem oder abgebrochenem Sync anbieten */}
               {report && (
                 <button
                   type="button"
@@ -536,7 +649,7 @@ export function SaveStep({
         )}
       </div>
 
-      {/* Fallback & Extended Export Center */}
+      {/* Fallback-E-Mail-Versand & Erweitertes Datei-Exportzentrum */}
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]">
         <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
           {t.fallbackTitle}
@@ -557,6 +670,7 @@ export function SaveStep({
             disabled={sendingEmail || selectedContacts.length === 0}
             className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900"
           >
+            {/* Spinner während laufendem Fallback-E-Mail-Versand anzeigen */}
             {sendingEmail ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
@@ -566,6 +680,7 @@ export function SaveStep({
           </button>
         </form>
 
+        {/* Rückmeldung des E-Mail-Versands (z. B. SMTP gesendet oder Download-Hinweis) einblenden */}
         {emailFeedback && (
           <p
             className={`mt-2.5 text-xs ${
@@ -578,7 +693,7 @@ export function SaveStep({
           </p>
         )}
 
-        {/* vCard Version & ZIP Naming Controls */}
+        {/* vCard-Versions- & ZIP-Benennungsoptionen */}
         <div className="mt-5 flex flex-wrap items-center gap-4 border-t border-slate-100 pt-4 text-xs dark:border-slate-800">
           <div className="flex items-center gap-2">
             <span className="font-medium text-slate-600 dark:text-slate-400">
@@ -615,7 +730,7 @@ export function SaveStep({
           </div>
         </div>
 
-        {/* All Export Buttons */}
+        {/* Schaltflächen für alle unterstützten lokalen Exportformate */}
         <div className="mt-3 flex flex-wrap gap-2">
           <button
             type="button"
