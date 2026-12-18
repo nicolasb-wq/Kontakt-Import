@@ -8,7 +8,7 @@
     "build:renderer": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "npm run build:renderer && npm run build:electron",
-    "dev": "concurrently -k \"npm run dev:renderer\" \"npm run build:electron && wait-on http://localhost:5173 && electron .\"",
+    "dev": "concurrently -k \"npm run dev:renderer\" \"npm run build:electron && wait-on http://localhost:5173 && electron . --dev\"",
     "generate:assets": "node scripts/generate-assets.mjs",
     "package:win": "npm run generate:assets && npm run build && electron-builder --win",
     "package:mac": "npm run generate:assets && npm run build && electron-builder --mac",

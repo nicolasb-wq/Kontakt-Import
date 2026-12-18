@@ -91,6 +91,7 @@ function createWindow(): void {
     minWidth: 960,
     minHeight: 640,
     title: 'Kontakt-Import',
+    icon: path.join(__dirname, '../build/icon.png'),
     backgroundColor: '#f3f4f6',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -99,7 +100,7 @@ function createWindow(): void {
     },
   });
 
-  if (process.env.VITE_DEV_SERVER_URL || !app.isPackaged) {
+  if (process.env.VITE_DEV_SERVER_URL || process.argv.includes('--dev')) {
     const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
     mainWindow.loadURL(devUrl).catch(() => {
       mainWindow?.loadFile(path.join(__dirname, '../dist/index.html'));
