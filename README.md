@@ -4,20 +4,27 @@
 
 ---
 
-## Installation (1 Befehl für Windows, macOS & Linux)
+## Installation ohne Voraussetzungen (1 Befehl für Windows, macOS & Linux)
 
-Voraussetzung: [Node.js 20+](https://nodejs.org/)
+**Keine Vorkenntnisse und keine vorab installierte Software nötig** — Node.js 22 LTS, alle Abhängigkeiten, die Desktop-Runtime sowie künftige Updates werden **vollautomatisch** eingerichtet und aktualisiert (kein Git, keine Admin-Rechte und keine PowerShell-Skriptfreigabe nötig).
 
-Öffne **PowerShell / Terminal** (egal in welchem Ordner) und führe diesen **einen Befehl** aus:
+### Windows (PowerShell, Eingabeaufforderung oder `Win + R`)
+
+```powershell
+powershell -nop -ep Bypass -c "irm https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main/install.ps1 | iex"
+```
+
+### macOS & Linux (Terminal)
 
 ```bash
-npx -y --prefer-online github:nicolasb-wq/Kontakt-Import
+curl -fsSL https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main/install.sh | bash
 ```
 
 ### Was passiert automatisch?
-1. Lädt die Software herunter (mit `--prefer-online` immer garantiert in der neuesten Version) und installiert sie sauber in deinen Benutzerordner (`%LOCALAPPDATA%\Kontakt-Import` unter Windows bzw. `~/.kontakt-import` unter macOS/Linux).
-2. Stellt genau eine Frage: **„Soll ein Desktop-Button erstellt werden? (Ja / Nein)“**
-3. Baut die App automatisch fertig, erstellt auf Wunsch den Desktop-Button (startet komplett **ohne Terminal**) und **öffnet Kontakt-Import direkt im Anschluss**.
+1. Prüft, ob Node.js 20+ vorhanden ist — falls nicht, wird automatisch eine eigene **Node.js 22 LTS Runtime** mit SHA-256-Prüfung direkt in den Benutzerordner geladen (ohne Admin-Rechte).
+2. Lädt die neueste Version von Kontakt-Import herunter und installiert sie sauber in `%LOCALAPPDATA%\Kontakt-Import` (Windows) bzw. `~/.kontakt-import` (macOS/Linux).
+3. Stellt genau eine Frage: **„Soll ein Desktop-Button erstellt werden? (Ja / Nein)“**
+4. Baut die App fertig, richtet Verknüpfungen komplett **ohne Terminal** ein und **öffnet Kontakt-Import direkt automatisch**. Alle späteren Updates erfolgen bequem per 1-Klick direkt in der App (**„Updates prüfen“**).
 
 ---
 

@@ -54,8 +54,9 @@
   },
   publish: [
     {
-      provider: 'generic',
-      url: 'https://kontakt-import.example.com/downloads/',
+      provider: 'github',
+      owner: 'nicolasb-wq',
+      repo: 'Kontakt-Import',
     },
   ],
 }

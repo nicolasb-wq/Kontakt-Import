@@ -2,10 +2,11 @@ import { app } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-const REMOTE_PKG_URL =
-  'https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main/package.json';
+const REPO_RAW_BASE = 'https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main';
+const REMOTE_PKG_URL = `${REPO_RAW_BASE}/package.json`;
 
 export interface UpdateStatusPayload {
   status:
@@ -37,7 +38,7 @@ export function getInstalledVersion(): string {
       // Fallback
     }
   }
-  return app.getVersion() || '1.2.0';
+  return app.getVersion() || '1.2.2';
 }
 
 export function compareSemver(a: string, b: string): number {
@@ -118,62 +119,91 @@ export async function installGitHubUpdate(
   }
 
   const installDir = getRepoRootDir();
-  const npxCmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+  const isWin = process.platform === 'win32';
+  const scriptName = isWin ? 'install.ps1' : 'install.sh';
+  const tempScript = path.join(os.tmpdir(), `kontakt-import-update-${Date.now()}-${scriptName}`);
 
   emit({
     status: 'downloading',
     currentVersion,
-    message: 'Lade neueste Version von GitHub herunter und baue Anwendung neu...',
+    message: 'Bereite Update-Paket von GitHub vor...',
   });
 
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(
-      npxCmd,
-      [
-        '-y',
-        '--prefer-online',
-        'github:nicolasb-wq/Kontakt-Import',
-        '--desktop-shortcut=no',
-        '--no-launch',
-        `--install-dir=${installDir}`,
-      ],
-      {
-        cwd: installDir,
-        windowsHide: true,
-        shell: process.platform === 'win32',
-        stdio: 'pipe',
-      },
-    );
-
-    let errOut = '';
-    child.stderr?.on('data', (chunk) => {
-      errOut += String(chunk);
+  let scriptContent = '';
+  try {
+    const res = await fetch(`${REPO_RAW_BASE}/${scriptName}?t=${Date.now()}`, {
+      cache: 'no-store',
     });
+    if (res.ok) {
+      scriptContent = await res.text();
+    }
+  } catch {
+    // Fallback auf lokale Skriptkopie im Installationsordner
+  }
 
-    child.on('error', (err) => reject(err));
-    child.on('close', (code) => {
-      if (code === 0) {
-        resolve();
-      } else {
-        reject(
-          new Error(
-            `Update-Installation fehlgeschlagen (Code ${code}): ${errOut.slice(-300).trim()}`,
-          ),
-        );
-      }
-    });
-  });
+  if (!scriptContent) {
+    const localScript = path.join(installDir, scriptName);
+    if (fs.existsSync(localScript)) {
+      scriptContent = fs.readFileSync(localScript, 'utf8');
+    }
+  }
+
+  if (!scriptContent) {
+    const payload: UpdateStatusPayload = {
+      status: 'error',
+      currentVersion,
+      message: 'Updater-Skript konnte nicht von GitHub geladen werden.',
+    };
+    emit(payload);
+    return { started: false, message: payload.message };
+  }
+
+  fs.writeFileSync(tempScript, scriptContent, isWin ? 'ascii' : 'utf8');
+  if (!isWin) {
+    fs.chmodSync(tempScript, 0o755);
+  }
 
   emit({
     status: 'restarting',
     currentVersion,
-    message: 'Update abgeschlossen — Kontakt-Import wird neu gestartet...',
+    message: 'Update wird im Hintergrund installiert — Kontakt-Import startet gleich automatisch neu...',
   });
 
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    KI_INSTALL_DIR: installDir,
+    KI_DESKTOP_SHORTCUT: 'keep',
+    KI_NO_LAUNCH: '0',
+    KI_WAIT_PID: String(process.pid),
+  };
+
+  const child = isWin
+    ? spawn(
+        'powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', tempScript],
+        {
+          cwd: os.tmpdir(),
+          env: childEnv,
+          detached: true,
+          windowsHide: true,
+          shell: false,
+          stdio: 'ignore',
+        },
+      )
+    : spawn('/bin/bash', [tempScript], {
+        cwd: os.tmpdir(),
+        env: childEnv,
+        detached: true,
+        shell: false,
+        stdio: 'ignore',
+      });
+
+  child.unref();
+
+  // Laufende Instanz sauber beenden, damit Dateisperren (z. B. unter Windows) freigegeben werden
   setTimeout(() => {
-    app.relaunch();
     app.exit(0);
-  }, 600);
+  }, 500);
 
   return { started: true };
 }
