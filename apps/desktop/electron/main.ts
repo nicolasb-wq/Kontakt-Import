@@ -1,4 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { autoUpdater } from 'electron-updater';
+import mammoth from 'mammoth';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -7,12 +9,85 @@ import path from 'node:path';
 const OAUTH_PORT = 45892;
 const REDIRECT_URI = `http://localhost:${OAUTH_PORT}/callback`;
 
+const SUPPORTED_FOLDER_EXTS = new Set([
+  '.xlsx',
+  '.xls',
+  '.xlsm',
+  '.xlsb',
+  '.csv',
+  '.tsv',
+  '.vcf',
+  '.vcard',
+  '.ldif',
+  '.json',
+  '.pdf',
+  '.docx',
+  '.txt',
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+]);
+
 let mainWindow: BrowserWindow | null = null;
+
+function getMimeType(ext: string): string {
+  switch (ext.toLowerCase()) {
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.png':
+      return 'image/png';
+    case '.webp':
+      return 'image/webp';
+    case '.pdf':
+      return 'application/pdf';
+    case '.docx':
+      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    case '.xlsx':
+      return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    case '.csv':
+      return 'text/csv';
+    case '.vcf':
+    case '.vcard':
+      return 'text/vcard';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+function emitUpdateStatus(payload: { status: string; version?: string; message?: string }): void {
+  mainWindow?.webContents.send('update:status', payload);
+}
+
+function setupAutoUpdater(): void {
+  if (!app.isPackaged) return;
+  try {
+    autoUpdater.autoDownload = true;
+    autoUpdater.autoInstallOnAppQuit = true;
+
+    autoUpdater.on('update-available', (info) => {
+      emitUpdateStatus({ status: 'available', version: info.version });
+    });
+    autoUpdater.on('update-downloaded', (info) => {
+      emitUpdateStatus({ status: 'downloaded', version: info.version });
+    });
+    autoUpdater.on('error', (err) => {
+      emitUpdateStatus({ status: 'error', message: err?.message || 'Update check failed' });
+    });
+
+    setTimeout(() => {
+      autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+    }, 5000);
+  } catch {
+    // Update-Feed optional
+  }
+}
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 1240,
-    height: 840,
+    width: 1280,
+    height: 860,
     minWidth: 960,
     minHeight: 640,
     title: 'Kontakt-Import',
@@ -36,6 +111,7 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   createWindow();
+  setupAutoUpdater();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -51,12 +127,18 @@ function base64UrlEncode(buf: Buffer): string {
 }
 
 /**
- * Startet den offiziellen Microsoft OAuth 2.0 PKCE Login im Systembrowser
- * mit lokalem Loopback-Callback (http://localhost:45892/callback).
+ * Offizieller Microsoft OAuth 2.0 PKCE Login im Systembrowser mit lokalem Loopback-Callback.
  */
 ipcMain.handle(
   'auth:microsoft-login',
-  async (_event, { clientId, tenantId = 'common' }: { clientId: string; tenantId?: string }) => {
+  async (
+    _event,
+    {
+      clientId,
+      tenantId = 'common',
+      includeMailRead = true,
+    }: { clientId: string; tenantId?: string; includeMailRead?: boolean },
+  ) => {
     if (!clientId) {
       throw new Error('Keine Microsoft Client ID konfiguriert.');
     }
@@ -68,6 +150,10 @@ ipcMain.handle(
     const state = base64UrlEncode(crypto.randomBytes(16));
 
     const scopes = ['openid', 'profile', 'email', 'offline_access', 'User.Read', 'Contacts.ReadWrite'];
+    if (includeMailRead) {
+      scopes.push('Mail.Read');
+    }
+
     const authUrl = new URL(
       `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/authorize`,
     );
@@ -118,7 +204,6 @@ ipcMain.handle(
         reject(err);
       });
 
-      // Timeout nach 3 Minuten
       setTimeout(() => {
         server.close();
         reject(new Error('Zeitüberschreitung bei der Microsoft-Anmeldung.'));
@@ -158,6 +243,72 @@ ipcMain.handle(
   },
 );
 
+/**
+ * Unsichtbare lokale Textauslese für PDF & Word (.docx) im Main-Process (100 % offline, kein Terminal).
+ */
+ipcMain.handle(
+  'file:extract-document',
+  async (_event, { fileName, bytes }: { fileName: string; bytes: number[] | Uint8Array }) => {
+    const ext = path.extname(fileName).toLowerCase();
+    const buffer = Buffer.from(bytes);
+
+    if (ext === '.pdf') {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const pdfParse = require('pdf-parse/lib/pdf-parse.js') as (
+        buf: Buffer,
+      ) => Promise<{ text: string }>;
+      const parsed = await pdfParse(buffer);
+      return { text: parsed.text ?? '' };
+    }
+
+    if (ext === '.docx') {
+      const result = await mammoth.extractRawText({ buffer });
+      return { text: result.value ?? '' };
+    }
+
+    return { text: buffer.toString('utf8') };
+  },
+);
+
+/**
+ * Rekursiver Ordner-Import bis zu 100 unterstützten Kontaktdateien.
+ */
+ipcMain.handle('file:pick-folder', async () => {
+  const result = await dialog.showOpenDialog({
+    properties: ['openDirectory'],
+  });
+  if (result.canceled || result.filePaths.length === 0) {
+    return [];
+  }
+
+  const rootDir = result.filePaths[0];
+  const collected: Array<{ name: string; bytes: number[]; mimeType: string }> = [];
+
+  async function walk(dir: string): Promise<void> {
+    if (collected.length >= 100) return;
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (collected.length >= 100) break;
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(fullPath);
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (!SUPPORTED_FOLDER_EXTS.has(ext)) continue;
+        const buf = await fs.readFile(fullPath);
+        collected.push({
+          name: path.relative(rootDir, fullPath) || entry.name,
+          bytes: Array.from(buf),
+          mimeType: getMimeType(ext),
+        });
+      }
+    }
+  }
+
+  await walk(rootDir);
+  return collected;
+});
+
 ipcMain.handle(
   'file:save-text',
   async (
@@ -182,3 +333,101 @@ ipcMain.handle(
     return { saved: true, filePath: result.filePath };
   },
 );
+
+ipcMain.handle(
+  'file:save-binary',
+  async (
+    _event,
+    {
+      defaultName,
+      bytes,
+      filterName,
+      extension,
+    }: { defaultName: string; bytes: number[] | Uint8Array; filterName: string; extension: string },
+  ) => {
+    const result = await dialog.showSaveDialog({
+      defaultPath: defaultName,
+      filters: [{ name: filterName, extensions: [extension] }],
+    });
+
+    if (result.canceled || !result.filePath) {
+      return { saved: false };
+    }
+
+    await fs.writeFile(result.filePath, Buffer.from(bytes));
+    return { saved: true, filePath: result.filePath };
+  },
+);
+
+ipcMain.handle(
+  'file:print-html-to-pdf',
+  async (_event, { defaultName, html }: { defaultName: string; html: string }) => {
+    const result = await dialog.showSaveDialog({
+      defaultPath: defaultName,
+      filters: [{ name: 'PDF Dokument', extensions: ['pdf'] }],
+    });
+
+    if (result.canceled || !result.filePath) {
+      return { saved: false };
+    }
+
+    const printWin = new BrowserWindow({
+      show: false,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+
+    try {
+      await printWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      const pdfBuf = await printWin.webContents.printToPDF({
+        printBackground: true,
+        pageSize: 'A4',
+      });
+      await fs.writeFile(result.filePath, pdfBuf);
+      return { saved: true, filePath: result.filePath };
+    } finally {
+      printWin.destroy();
+    }
+  },
+);
+
+function getHistoryFilePath(): string {
+  return path.join(app.getPath('userData'), 'import-history.json');
+}
+
+ipcMain.handle('history:load', async () => {
+  try {
+    const raw = await fs.readFile(getHistoryFilePath(), 'utf-8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+});
+
+ipcMain.handle('history:save', async (_event, entries: unknown[]) => {
+  const filePath = getHistoryFilePath();
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.writeFile(filePath, JSON.stringify(entries, null, 2), 'utf-8');
+  return { saved: true };
+});
+
+ipcMain.handle('update:check', async () => {
+  if (!app.isPackaged) {
+    return { status: 'dev' };
+  }
+  try {
+    await autoUpdater.checkForUpdatesAndNotify();
+    return { status: 'checking' };
+  } catch (err) {
+    return { status: 'error', message: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('update:install', () => {
+  if (app.isPackaged) {
+    autoUpdater.quitAndInstall(false, true);
+  }
+});

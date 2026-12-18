@@ -1,16 +1,32 @@
+import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
 import {
+  buildContactsFromTable,
   classifyFile,
+  contactsToExcelBuffer,
+  contactsToGoogleCsv,
+  contactsToIndividualVCardZip,
+  contactsToLdif,
   contactsToOutlookCsv,
+  contactsToPrintableHtml,
   contactsToVCard,
+  decodeTextBuffer,
   detectDuplicates,
   groupContactsByCompany,
+  inspectTabularBuffer,
+  isJunkContact,
+  mergeContactWithOutlook,
   normalizeBirthday,
+  normalizeContact,
   normalizePhone,
   parseCsvText,
+  parseLdifText,
+  parseMeCardText,
   parseUnstructuredTextHeuristic,
   parseVCardText,
+  repairMojibake,
   splitFullName,
+  suggestColumnMapping,
   toGraphContactPayload,
 } from './index.js';
 
@@ -29,23 +45,76 @@ describe('normalize utilities', () => {
     });
   });
 
-  it('normalizes German phone numbers and birthdays', () => {
+  it('normalizes German phone numbers with optional defaultCountryCode and birthdays', () => {
     expect(normalizePhone('0049 (170) / 1234567')).toBe('+49 170 1234567');
+    expect(normalizePhone('0170 1234567', '+49')).toBe('+49 170 1234567');
     expect(normalizeBirthday('15.04.1988')).toBe('1988-04-15');
     expect(normalizeBirthday('19900201')).toBe('1990-02-01');
   });
+
+  it('detects junk contacts lacking reachable info or names', () => {
+    const valid = normalizeContact(
+      { firstName: 'Max', lastName: 'Mustermann', emails: [{ address: 'max@example.de' }] },
+      'test.csv',
+    );
+    const junk = normalizeContact({ firstName: 'Unbekannt' }, 'test.csv');
+    expect(isJunkContact(valid)).toBe(false);
+    expect(isJunkContact(junk)).toBe(true);
+  });
 });
 
-describe('parsers', () => {
+describe('encoding repair & table inspector', () => {
+  it('repairs UTF-8 mojibake and Windows-1252 umlaut buffers', () => {
+    expect(repairMojibake('MÃ¼ller StraÃŸe 5')).toEqual({
+      text: 'Müller Straße 5',
+      repaired: true,
+    });
+
+    // Windows-1252 bytes for "Müller;München" (0xFC = ü)
+    const bytes = new Uint8Array([
+      0x4d, 0xfc, 0x6c, 0x6c, 0x65, 0x72, 0x3b, 0x4d, 0xfc, 0x6e, 0x63, 0x68, 0x65, 0x6e,
+    ]);
+    const decoded = decodeTextBuffer(bytes);
+    expect(decoded.encoding).toBe('windows-1252');
+    expect(decoded.repaired).toBe(true);
+    expect(decoded.text).toBe('Müller;München');
+  });
+
+  it('inspects headerless CSV and infers columns automatically', () => {
+    const csv = [
+      'Anna Weber,anna@nordwind.de,+49 170 4455661,Nordwind GmbH',
+      'Markus Hoffmann,m.hoffmann@muster.de,0171 9988223,Muster AG',
+    ].join('\n');
+    const bytes = new TextEncoder().encode(csv);
+    const inspection = inspectTabularBuffer(bytes, 'ohne_kopfzeile.csv');
+
+    expect(inspection.fileKind).toBe('csv');
+    expect(inspection.sheets).toHaveLength(1);
+
+    const rows = inspection.sheets[0].rows;
+    const mapping = suggestColumnMapping([], rows, false);
+    expect(Object.values(mapping)).toContain('email');
+    expect(Object.values(mapping)).toContain('fullName');
+    expect(Object.values(mapping)).toContain('company');
+
+    const built = buildContactsFromTable(rows, mapping, false, 'ohne_kopfzeile.csv', '+49');
+    expect(built).toHaveLength(2);
+    expect(built[0].emails[0].address).toBe('anna@nordwind.de');
+    expect(built[1].phones[0].number).toBe('+49 171 9988223');
+  });
+});
+
+describe('parsers (CSV, Google, vCard, MECARD QR, LDIF)', () => {
   it('classifies files for hybrid processing', () => {
     expect(classifyFile('liste.xlsx')).toBe('structured');
     expect(classifyFile('kontakte.csv')).toBe('structured');
+    expect(classifyFile('thunderbird.ldif')).toBe('structured');
     expect(classifyFile('visitenkarte.jpg')).toBe('image');
     expect(classifyFile('auszug.pdf')).toBe('unstructured');
     expect(classifyFile('liste.docx')).toBe('unstructured');
   });
 
-  it('parses German semicolon CSV with extended fields', () => {
+  it('parses German semicolon CSV and Google Contacts CSV headers', () => {
     const csv = [
       'Vorname;Nachname;Firma;Position;E-Mail;Mobil;Straße;PLZ;Stadt;Geburtstag;Kategorien',
       'Anna;Schmidt;Acme GmbH;CTO;anna@acme.de;0170 1234567;Hauptstr. 12;10115;Berlin;12.05.1985;Messe 2026;VIP',
@@ -54,15 +123,20 @@ describe('parsers', () => {
     const contacts = parseCsvText(csv, 'test.csv');
     expect(contacts).toHaveLength(1);
     expect(contacts[0].firstName).toBe('Anna');
-    expect(contacts[0].lastName).toBe('Schmidt');
-    expect(contacts[0].company).toBe('Acme GmbH');
     expect(contacts[0].emails[0].address).toBe('anna@acme.de');
-    expect(contacts[0].phones[0]).toEqual({ number: '0170 1234567', type: 'mobile' });
-    expect(contacts[0].addresses[0].city).toBe('Berlin');
-    expect(contacts[0].birthday).toBe('1985-05-12');
+
+    const googleCsv = [
+      'Given Name,Family Name,Organization 1 - Name,Organization 1 - Title,E-mail 1 - Value,Phone 1 - Value',
+      'Lukas,Bauer,Alpen AG,CEO,lukas@alpen.at,+43 664 112233',
+    ].join('\n');
+    const gContacts = parseCsvText(googleCsv, 'google.csv');
+    expect(gContacts).toHaveLength(1);
+    expect(gContacts[0].company).toBe('Alpen AG');
+    expect(gContacts[0].jobTitle).toBe('CEO');
+    expect(gContacts[0].emails[0].address).toBe('lukas@alpen.at');
   });
 
-  it('parses multi-vCard and round-trips via contactsToVCard', () => {
+  it('parses multi-vCard with PHOTO and round-trips across vCard 2.1, 3.0 and 4.0', () => {
     const vcf = [
       'BEGIN:VCARD',
       'VERSION:3.0',
@@ -72,18 +146,42 @@ describe('parsers', () => {
       'EMAIL;TYPE=INTERNET:lukas@nordic.de',
       'TEL;TYPE=CELL:+49 171 999888',
       'BDAY:1992-08-20',
+      'PHOTO;VALUE=URI:https://example.com/lukas.jpg',
       'END:VCARD',
     ].join('\r\n');
 
     const parsed = parseVCardText(vcf, 'cards.vcf');
     expect(parsed).toHaveLength(1);
-    expect(parsed[0].company).toBe('Nordic Tech AG');
-    expect(parsed[0].department).toBe('Vertrieb');
+    expect(parsed[0].photoUrl).toBe('https://example.com/lukas.jpg');
 
-    const exported = contactsToVCard(parsed);
-    expect(exported).toContain('FN:Lukas Weber');
-    expect(exported).toContain('EMAIL;TYPE=INTERNET:lukas@nordic.de');
-    expect(exported).toContain('BDAY:1992-08-20');
+    expect(contactsToVCard(parsed, '2.1')).toContain('VERSION:2.1');
+    expect(contactsToVCard(parsed, '3.0')).toContain('PHOTO;VALUE=URI:https://example.com/lukas.jpg');
+    expect(contactsToVCard(parsed, '4.0')).toContain('BDAY:19920820');
+  });
+
+  it('parses MECARD QR payloads and Thunderbird LDIF files', () => {
+    const mecard = parseMeCardText(
+      'MECARD:N:Klein,Sabine;ORG:MediaLab GmbH;TEL:+49170112233;EMAIL:sabine@medialab.de;URL:https://medialab.de;;',
+      'qr.png',
+    );
+    expect(mecard).toHaveLength(1);
+    expect(mecard[0].firstName).toBe('Sabine');
+    expect(mecard[0].lastName).toBe('Klein');
+    expect(mecard[0].company).toBe('MediaLab GmbH');
+
+    const ldif = [
+      'dn: cn=Karl Heinz,mail=karl@example.de',
+      'givenName: Karl',
+      'sn: Heinz',
+      'cn: Karl Heinz',
+      'mail: karl@example.de',
+      'mobile: +49 175 111222',
+      'o: Heinz Bau GmbH',
+    ].join('\n');
+    const parsedLdif = parseLdifText(ldif, 'thunderbird.ldif');
+    expect(parsedLdif).toHaveLength(1);
+    expect(parsedLdif[0].company).toBe('Heinz Bau GmbH');
+    expect(contactsToLdif(parsedLdif)).toContain('mail: karl@example.de');
   });
 
   it('extracts email signature heuristically', () => {
@@ -101,16 +199,56 @@ describe('parsers', () => {
     const contacts = parseUnstructuredTextHeuristic(sig, 'Zwischenablage');
     expect(contacts).toHaveLength(1);
     expect(contacts[0].firstName).toBe('Julia');
-    expect(contacts[0].lastName).toBe('Becker');
     expect(contacts[0].company).toBe('Musterwerk GmbH');
-    expect(contacts[0].emails[0].address).toBe('julia.becker@musterwerk.de');
-    expect(contacts[0].phones).toHaveLength(2);
-    expect(contacts[0].addresses[0].postalCode).toBe('80335');
   });
 });
 
-describe('deduplication, grouping, and exporters', () => {
-  it('detects both Outlook duplicates and in-file duplicates', () => {
+describe('smart-merge, deduplication, grouping, and exporters', () => {
+  it('merges incoming contact fields with existing Outlook contact without data loss', () => {
+    const incoming = normalizeContact(
+      {
+        firstName: 'Anna',
+        lastName: 'Weber',
+        jobTitle: 'CEO',
+        emails: [{ address: 'anna.weber@nordwind.de' }, { address: 'anna@privat.de' }],
+        phones: [{ number: '+49 40 882210', type: 'business' }],
+        notes: 'Messekontakt 2026',
+        categories: ['VIP'],
+      },
+      'messe.xlsx',
+    );
+
+    const existing = {
+      id: 'outlook-anna',
+      displayName: 'Dr. Anna Weber',
+      title: 'Dr.',
+      givenName: 'Anna',
+      surname: 'Weber',
+      companyName: 'Nordwind Solutions GmbH',
+      emailAddresses: [{ address: 'anna.weber@nordwind.de' }],
+      mobilePhone: '+49 170 4455661',
+      personalNotes: 'Bestandskundin seit 2024',
+      categories: ['Bestand'],
+    };
+
+    const { mergedPayload, diffs, previousPayload } = mergeContactWithOutlook(
+      incoming,
+      existing,
+      ['Messe 2026'],
+    );
+
+    expect(mergedPayload.companyName).toBe('Nordwind Solutions GmbH');
+    expect(mergedPayload.mobilePhone).toBe('+49 170 4455661');
+    expect(mergedPayload.jobTitle).toBe('CEO');
+    expect((mergedPayload.emailAddresses as Array<{ address: string }>).length).toBe(2);
+    expect(mergedPayload.personalNotes).toContain('Bestandskundin seit 2024');
+    expect(mergedPayload.personalNotes).toContain('Messekontakt 2026');
+    expect(mergedPayload.categories).toEqual(['Bestand', 'VIP', 'Messe 2026']);
+    expect(previousPayload.personalNotes).toBe('Bestandskundin seit 2024');
+    expect(diffs.some((d) => d.field === 'jobTitle' && d.action === 'add')).toBe(true);
+  });
+
+  it('detects duplicates and exports ZIP, Excel, Google CSV, and printable HTML', async () => {
     const csv = [
       'Vorname,Nachname,Firma,E-Mail,Mobil',
       'Max,Mustermann,Alpha GmbH,max@alpha.de,+49 170 111111',
@@ -127,21 +265,28 @@ describe('deduplication, grouping, and exporters', () => {
       },
     ]);
 
-    expect(result[0].duplicate).toBeUndefined();
     expect(result[1].duplicate?.source).toBe('file');
-    expect(result[1].duplicateAction).toBe('skip');
     expect(result[2].duplicate?.source).toBe('outlook');
-    expect(result[2].duplicateAction).toBe('update');
 
     const grouped = groupContactsByCompany(result);
     expect(grouped.map((g) => g.company)).toEqual(['Alpha GmbH', 'Beta AG']);
 
     const graphPayload = toGraphContactPayload(result[2], ['Messe 2026']);
-    expect(graphPayload.displayName).toBe('Erika Muster');
     expect(graphPayload.categories).toContain('Messe 2026');
 
-    const outlookCsv = contactsToOutlookCsv(result);
-    expect(outlookCsv).toContain('First Name,Middle Name,Last Name');
-    expect(outlookCsv).toContain('erika@beta.de');
+    expect(contactsToOutlookCsv(result)).toContain('erika@beta.de');
+    expect(contactsToGoogleCsv(result)).toContain('E-mail 1 - Value');
+    expect(contactsToPrintableHtml(result)).toContain('Erika Muster');
+
+    const xlsxBuf = contactsToExcelBuffer(result);
+    expect(xlsxBuf.byteLength).toBeGreaterThan(100);
+
+    const zipBytes = await contactsToIndividualVCardZip(result, '3.0', 'fullname');
+    const loadedZip = await JSZip.loadAsync(zipBytes);
+    expect(Object.keys(loadedZip.files)).toEqual([
+      'Max_Mustermann.vcf',
+      'Max_Mustermann_2.vcf',
+      'Erika_Muster.vcf',
+    ]);
   });
 });

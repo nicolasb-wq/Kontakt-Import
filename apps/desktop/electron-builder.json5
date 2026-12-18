@@ -1,11 +1,15 @@
 {
   appId: 'de.kontaktimport.desktop',
   productName: 'Kontakt-Import',
+  icon: 'build/icon.png',
   directories: {
     output: '../../release',
+    buildResources: 'build',
   },
   files: ['dist/**/*', 'dist-electron/**/*'],
   win: {
+    icon: 'build/icon.ico',
+    signAndEditExecutable: true,
     target: [
       {
         target: 'nsis',
@@ -15,11 +19,43 @@
   },
   nsis: {
     oneClick: false,
-    allowToChangeInstallationDirectory: true,
-    createDesktopShortcut: true,
+    perMachine: false,
+    allowElevation: false,
+    allowToChangeInstallationDirectory: false,
+    createDesktopShortcut: false,
+    createStartMenuShortcut: true,
+    runAfterFinish: true,
+    deleteAppDataOnUninstall: false,
+    include: 'build/installer.nsh',
+    installerIcon: 'build/icon.ico',
+    uninstallerIcon: 'build/icon.ico',
+    installerHeader: 'build/installerHeader.bmp',
+    installerSidebar: 'build/installerSidebar.bmp',
+    artifactName: 'Kontakt-Import-Setup-${version}.exe',
   },
   mac: {
+    icon: 'build/icon.png',
     category: 'public.app-category.productivity',
-    target: ['dmg', 'zip'],
+    hardenedRuntime: true,
+    gatekeeperAssess: false,
+    target: ['dmg', 'pkg', 'zip'],
+    afterSign: 'scripts/notarize.cjs',
   },
+  dmg: {
+    artifactName: 'Kontakt-Import-${version}.dmg',
+  },
+  pkg: {
+    scripts: 'build/pkg-scripts',
+    installLocation: '/Applications',
+    allowAnywhere: false,
+    allowCurrentUserHome: false,
+    allowRootDirectory: true,
+    artifactName: 'Kontakt-Import-${version}.pkg',
+  },
+  publish: [
+    {
+      provider: 'generic',
+      url: 'https://kontakt-import.example.com/downloads/',
+    },
+  ],
 }

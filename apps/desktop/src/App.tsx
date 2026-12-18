@@ -1,12 +1,18 @@
 import { useEffect, useState } from 'react';
 import {
   detectDuplicates,
+  isJunkContact,
+  reapplyCountryCode,
   type Contact,
   type DuplicateAction,
+  type ImportHistoryEntry,
   type OutlookExistingContact,
   type OutlookFolder,
+  type TabularInspection,
 } from '@kontakt-import/shared';
+import { ColumnMappingModal } from './components/ColumnMappingModal';
 import { Header, type WizardStep } from './components/Header';
+import { HistoryModal } from './components/HistoryModal';
 import { ReviewStep } from './components/ReviewStep';
 import { SaveStep } from './components/SaveStep';
 import { UploadStep } from './components/UploadStep';
@@ -18,11 +24,14 @@ import {
 } from './services/fileProcessor';
 import {
   createDemoSession,
+  createOutlookFolder,
   fetchExistingOutlookContacts,
   fetchOutlookFolders,
   loginWithMicrosoft,
+  scanOutlookMailboxSignatures,
   type MicrosoftSession,
 } from './services/graphClient';
+import { loadImportHistory, saveImportHistory } from './services/historyStore';
 
 export function App() {
   const [step, setStep] = useState<WizardStep>(1);
@@ -30,11 +39,14 @@ export function App() {
   const [darkMode, setDarkMode] = useState(false);
 
   const [contacts, setContacts] = useState<Contact[]>([]);
+  const [pendingTables, setPendingTables] = useState<TabularInspection[]>([]);
   const [sources, setSources] = useState<
     Array<{ name: string; count: number; mode: 'local' | 'ai' | 'heuristic' }>
   >([]);
   const [notices, setNotices] = useState<string[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isScanningMailbox, setIsScanningMailbox] = useState(false);
+  const [defaultCountryCode, setDefaultCountryCode] = useState('');
 
   // Microsoft Outlook Session & Cache
   const [session, setSession] = useState<MicrosoftSession | null>(null);
@@ -44,9 +56,24 @@ export function App() {
   const [outlookContacts, setOutlookContacts] = useState<OutlookExistingContact[]>([]);
   const [isCheckingOutlook, setIsCheckingOutlook] = useState(false);
 
+  // Persistent History & Updates
+  const [history, setHistory] = useState<ImportHistoryEntry[]>([]);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [updateState, setUpdateState] = useState<{ status: string; version?: string } | null>(null);
+
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
+
+  useEffect(() => {
+    loadImportHistory().then(setHistory).catch(() => {});
+    if (window.kontaktDesktop?.onUpdateStatus) {
+      return window.kontaktDesktop.onUpdateStatus((payload) => {
+        setUpdateState({ status: payload.status, version: payload.version });
+      });
+    }
+    return undefined;
+  }, []);
 
   const appendContacts = (
     incoming: Contact[],
@@ -63,14 +90,55 @@ export function App() {
   const handleFilesSelected = async (files: File[]) => {
     setIsProcessing(true);
     try {
-      const batch = await processUploadedFiles(files);
+      const batch = await processUploadedFiles(files, defaultCountryCode);
       appendContacts(batch.contacts, batch.sources, batch.notices);
-      if (batch.contacts.length > 0) {
+      if (batch.pendingTables.length > 0) {
+        setPendingTables((prev) => [...prev, ...batch.pendingTables]);
+      } else if (batch.contacts.length > 0) {
         setStep(2);
       }
     } finally {
       setIsProcessing(false);
     }
+  };
+
+  const handlePickFolder = async () => {
+    if (!window.kontaktDesktop?.pickFolderFiles) return;
+    setIsProcessing(true);
+    try {
+      const picked = await window.kontaktDesktop.pickFolderFiles();
+      if (picked.length === 0) return;
+      const files = picked.map(
+        (item) =>
+          new File([new Uint8Array(item.bytes)], item.name, {
+            type: item.mimeType || 'application/octet-stream',
+          }),
+      );
+      await handleFilesSelected(files);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleConfirmMapping = (mappedContacts: Contact[], sourceLabel: string) => {
+    appendContacts(mappedContacts, [{ name: sourceLabel, count: mappedContacts.length, mode: 'local' }], []);
+    setPendingTables((prev) => {
+      const remaining = prev.slice(1);
+      if (remaining.length === 0 && (contacts.length > 0 || mappedContacts.length > 0)) {
+        setStep(2);
+      }
+      return remaining;
+    });
+  };
+
+  const handleCancelMapping = () => {
+    setPendingTables((prev) => {
+      const remaining = prev.slice(1);
+      if (remaining.length === 0 && contacts.length > 0) {
+        setStep(2);
+      }
+      return remaining;
+    });
   };
 
   const handlePasteSubmit = async (text: string) => {
@@ -79,6 +147,7 @@ export function App() {
       const batch = await processPastedText(
         text,
         language === 'de' ? 'Zwischenablage' : 'Clipboard',
+        defaultCountryCode,
       );
       appendContacts(batch.contacts, batch.sources, batch.notices);
       if (batch.contacts.length > 0) {
@@ -102,7 +171,7 @@ export function App() {
     setStep(2);
   };
 
-  const activateSession = async (newSession: MicrosoftSession) => {
+  const activateSession = async (newSession: MicrosoftSession): Promise<MicrosoftSession> => {
     setSession(newSession);
     setIsCheckingOutlook(true);
     try {
@@ -113,6 +182,7 @@ export function App() {
       setFolders(loadedFolders);
       setOutlookContacts(existing);
       setContacts((prev) => detectDuplicates(prev, existing));
+      return newSession;
     } finally {
       setIsCheckingOutlook(false);
     }
@@ -123,8 +193,31 @@ export function App() {
     await activateSession(liveSession);
   };
 
-  const handleLoginDemo = async () => {
-    await activateSession(createDemoSession());
+  const handleLoginDemo = async () => activateSession(createDemoSession());
+
+  const handleScanMailbox = async () => {
+    setIsScanningMailbox(true);
+    try {
+      const activeSession = session ?? (await handleLoginDemo());
+      const scanned = await scanOutlookMailboxSignatures(
+        activeSession,
+        20,
+        defaultCountryCode,
+      );
+      appendContacts(
+        scanned,
+        [{ name: 'Outlook-Postfach (Signaturen)', count: scanned.length, mode: 'ai' }],
+        [],
+      );
+      if (scanned.length > 0) setStep(2);
+    } catch (err) {
+      setNotices((prev) => [
+        ...prev,
+        err instanceof Error ? err.message : String(err),
+      ]);
+    } finally {
+      setIsScanningMailbox(false);
+    }
   };
 
   const handleCheckOutlookDuplicates = async () => {
@@ -140,6 +233,13 @@ export function App() {
     } finally {
       setIsCheckingOutlook(false);
     }
+  };
+
+  const handleCreateFolder = async (name: string): Promise<OutlookFolder> => {
+    const activeSession = session ?? (await handleLoginDemo());
+    const created = await createOutlookFolder(activeSession, name);
+    setFolders((prev) => [...prev, created]);
+    return created;
   };
 
   const handleUpdateContact = (updated: Contact) => {
@@ -176,6 +276,66 @@ export function App() {
     );
   };
 
+  const handleBulkSkipFileDuplicates = () => {
+    setContacts((prev) =>
+      prev.map((c) =>
+        c.duplicate?.source === 'file' ? { ...c, duplicateAction: 'skip' } : c,
+      ),
+    );
+  };
+
+  const handleBulkMergeOutlookDuplicates = () => {
+    setContacts((prev) =>
+      prev.map((c) =>
+        c.duplicate?.source === 'outlook' ? { ...c, duplicateAction: 'update' } : c,
+      ),
+    );
+  };
+
+  const handleBulkDeselectJunk = () => {
+    setContacts((prev) =>
+      prev.map((c) => (isJunkContact(c) ? { ...c, selected: false } : c)),
+    );
+  };
+
+  const handleBulkAddCategory = (category: string) => {
+    setContacts((prev) =>
+      prev.map((c) =>
+        c.selected
+          ? {
+              ...c,
+              categories: Array.from(new Set([...c.categories, category])),
+            }
+          : c,
+      ),
+    );
+  };
+
+  const handleChangeDefaultCountryCode = (code: string) => {
+    setDefaultCountryCode(code);
+    if (code) {
+      setContacts((prev) =>
+        detectDuplicates(reapplyCountryCode(prev, code), outlookContacts),
+      );
+    }
+  };
+
+  const handleSyncCompleted = (entry: ImportHistoryEntry) => {
+    setHistory((prev) => {
+      const next = [entry, ...prev];
+      saveImportHistory(next);
+      return next;
+    });
+  };
+
+  const handleMarkUndone = (entryId: string) => {
+    setHistory((prev) => {
+      const next = prev.map((e) => (e.id === entryId ? { ...e, undone: true } : e));
+      saveImportHistory(next);
+      return next;
+    });
+  };
+
   const handleStartNew = () => {
     setContacts([]);
     setSources([]);
@@ -199,6 +359,10 @@ export function App() {
           setOutlookContacts([]);
           setContacts((prev) => detectDuplicates(prev, []));
         }}
+        historyCount={history.length}
+        onOpenHistory={() => setShowHistoryModal(true)}
+        updateState={updateState}
+        onInstallUpdate={() => window.kontaktDesktop?.installUpdateNow?.()}
       />
 
       <main className="px-6 py-8">
@@ -206,10 +370,13 @@ export function App() {
           <UploadStep
             language={language}
             isProcessing={isProcessing}
+            isScanningMailbox={isScanningMailbox}
             contactCount={contacts.length}
             sources={sources}
             notices={notices}
             onFilesSelected={handleFilesSelected}
+            onPickFolder={handlePickFolder}
+            onScanMailbox={handleScanMailbox}
             onPasteSubmit={handlePasteSubmit}
             onLoadSamples={handleLoadSamples}
             onContinue={() => setStep(2)}
@@ -219,13 +386,20 @@ export function App() {
         {step === 2 && (
           <ReviewStep
             contacts={contacts}
+            outlookContacts={outlookContacts}
             language={language}
+            defaultCountryCode={defaultCountryCode}
             isCheckingOutlook={isCheckingOutlook}
             onUpdateContact={handleUpdateContact}
             onDeleteContact={handleDeleteContact}
             onToggleSelect={handleToggleSelect}
             onToggleSelectAll={handleToggleSelectAll}
             onChangeDuplicateAction={handleChangeDuplicateAction}
+            onBulkSkipFileDuplicates={handleBulkSkipFileDuplicates}
+            onBulkMergeOutlookDuplicates={handleBulkMergeOutlookDuplicates}
+            onBulkDeselectJunk={handleBulkDeselectJunk}
+            onBulkAddCategory={handleBulkAddCategory}
+            onChangeDefaultCountryCode={handleChangeDefaultCountryCode}
             onCheckOutlookDuplicates={handleCheckOutlookDuplicates}
             onAddMoreFiles={() => setStep(1)}
             onContinueToSave={() => setStep(3)}
@@ -235,16 +409,43 @@ export function App() {
         {step === 3 && (
           <SaveStep
             contacts={contacts}
+            outlookContacts={outlookContacts}
             language={language}
             session={session}
             folders={folders}
             onLoginMicrosoft={handleLoginMicrosoft}
-            onLoginDemo={handleLoginDemo}
+            onLoginDemo={async () => {
+              await handleLoginDemo();
+            }}
+            onCreateFolder={handleCreateFolder}
+            onSyncCompleted={handleSyncCompleted}
+            onSyncUndone={handleMarkUndone}
             onBack={() => setStep(2)}
             onStartNew={handleStartNew}
           />
         )}
       </main>
+
+      {pendingTables[0] && (
+        <ColumnMappingModal
+          inspection={pendingTables[0]}
+          language={language}
+          defaultCountryCode={defaultCountryCode}
+          onCancel={handleCancelMapping}
+          onConfirm={handleConfirmMapping}
+        />
+      )}
+
+      {showHistoryModal && (
+        <HistoryModal
+          language={language}
+          session={session}
+          history={history}
+          onEnsureDemoSession={handleLoginDemo}
+          onMarkUndone={handleMarkUndone}
+          onClose={() => setShowHistoryModal(false)}
+        />
+      )}
     </div>
   );
 }

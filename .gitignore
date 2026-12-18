@@ -2,7 +2,7 @@ node_modules/
 dist/
 dist-electron/
 release/
-build/
+/build/
 .env
 .env.local
 *.log

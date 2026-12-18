@@ -10,8 +10,12 @@
     "dev:backend": "npm --workspace=@kontakt-import/backend run dev",
     "dev:desktop": "npm --workspace=@kontakt-import/desktop run dev",
     "dev:web": "npm --workspace=@kontakt-import/desktop run dev:renderer",
-    "build": "npm --workspace=@kontakt-import/shared run build && npm --workspace=@kontakt-import/backend run build && npm --workspace=@kontakt-import/desktop run build",
+    "dev:landing": "npm --workspace=@kontakt-import/web run dev",
+    "build": "npm --workspace=@kontakt-import/shared run build && npm --workspace=@kontakt-import/backend run build && npm --workspace=@kontakt-import/desktop run build && npm --workspace=@kontakt-import/web run build",
+    "build:web": "npm --workspace=@kontakt-import/web run build",
+    "build:installer:win": "npm --workspace=@kontakt-import/shared run build && npm --workspace=@kontakt-import/desktop run package:win",
+    "build:installer:mac": "npm --workspace=@kontakt-import/shared run build && npm --workspace=@kontakt-import/desktop run package:mac",
     "test": "npm --workspace=@kontakt-import/shared run test && npm --workspace=@kontakt-import/backend run test",
-    "typecheck": "npm --workspace=@kontakt-import/shared run typecheck && npm --workspace=@kontakt-import/backend run typecheck && npm --workspace=@kontakt-import/desktop run typecheck"
+    "typecheck": "npm --workspace=@kontakt-import/shared run typecheck && npm --workspace=@kontakt-import/backend run typecheck && npm --workspace=@kontakt-import/desktop run typecheck && npm --workspace=@kontakt-import/web run typecheck"
   }
 }

@@ -1,12 +1,26 @@
 import {
+  contactsToExcelBuffer,
+  contactsToGoogleCsv,
+  contactsToIndividualVCardZip,
+  contactsToLdif,
   contactsToOutlookCsv,
+  contactsToPrintableHtml,
   contactsToVCard,
+  generateId,
+  mergeContactWithOutlook,
+  normalizeContact,
+  parseUnstructuredTextHeuristic,
+  stripHtmlToText,
   toGraphContactPayload,
   type Contact,
+  type ExtractResponse,
+  type ImportHistoryEntry,
   type OutlookExistingContact,
   type OutlookFolder,
   type SyncProgress,
   type SyncReport,
+  type SyncUndoRecord,
+  type VCardVersion,
 } from '@kontakt-import/shared';
 import { BACKEND_URL } from './fileProcessor';
 
@@ -54,7 +68,11 @@ export async function loginWithMicrosoft(): Promise<MicrosoftSession> {
     );
   }
 
-  const { accessToken } = await window.kontaktDesktop.loginMicrosoft({ clientId, tenantId });
+  const { accessToken } = await window.kontaktDesktop.loginMicrosoft({
+    clientId,
+    tenantId,
+    includeMailRead: true,
+  });
   const me = await graphFetch<{ displayName?: string; mail?: string; userPrincipalName?: string }>(
     accessToken,
     '/me?$select=displayName,mail,userPrincipalName',
@@ -96,29 +114,62 @@ export async function fetchOutlookFolders(session: MicrosoftSession): Promise<Ou
   ];
 }
 
+export async function createOutlookFolder(
+  session: MicrosoftSession,
+  displayName: string,
+): Promise<OutlookFolder> {
+  const cleanName = displayName.trim();
+  if (!cleanName) throw new Error('Ordnername darf nicht leer sein.');
+
+  if (session.mode === 'demo' || !session.accessToken) {
+    return {
+      id: `demo-folder-${Date.now()}`,
+      displayName: cleanName,
+    };
+  }
+
+  const created = await graphFetch<{ id: string; displayName: string }>(
+    session.accessToken,
+    '/me/contactFolders',
+    {
+      method: 'POST',
+      body: JSON.stringify({ displayName: cleanName }),
+    },
+  );
+  return { id: created.id, displayName: created.displayName };
+}
+
 export async function fetchExistingOutlookContacts(
   session: MicrosoftSession,
 ): Promise<OutlookExistingContact[]> {
   if (session.mode === 'demo' || !session.accessToken) {
-    // Simulierter Bestand in Outlook (damit Anna Weber als Outlook-Duplikat erkannt wird)
     return [
       {
         id: 'outlook-demo-anna',
+        title: 'Dr.',
         displayName: 'Dr. Anna Weber',
         givenName: 'Anna',
         surname: 'Weber',
         companyName: 'Nordwind Solutions GmbH',
+        department: 'Geschäftsführung',
         emailAddresses: [{ address: 'anna.weber@nordwind.de' }],
         mobilePhone: '+49 170 4455661',
+        businessAddress: {
+          street: 'Elbchaussee 42',
+          postalCode: '22765',
+          city: 'Hamburg',
+          countryOrRegion: 'Deutschland',
+        },
+        personalNotes: 'Bestandskontakt im Demo-Outlook-Konto',
+        categories: ['Bestand'],
       },
     ];
   }
 
   const all: OutlookExistingContact[] = [];
   let nextPath: string | null =
-    '/me/contacts?$top=200&$select=id,displayName,givenName,surname,companyName,emailAddresses,mobilePhone,businessPhones,homePhones';
+    '/me/contacts?$top=200&$select=id,title,displayName,givenName,middleName,surname,companyName,department,jobTitle,emailAddresses,mobilePhone,businessPhones,homePhones,businessAddress,homeAddress,otherAddress,businessHomePage,birthday,personalNotes,categories';
 
-  // Bis zu 1000 bestehende Kontakte für den Duplikat-Abgleich laden
   for (let page = 0; page < 5 && nextPath; page++) {
     const res = await fetch(nextPath.startsWith('http') ? nextPath : `${GRAPH_BASE}${nextPath}`, {
       headers: { Authorization: `Bearer ${session.accessToken}` },
@@ -135,15 +186,130 @@ export async function fetchExistingOutlookContacts(
   return all;
 }
 
+export async function scanOutlookMailboxSignatures(
+  session: MicrosoftSession,
+  limit = 20,
+  defaultCountryCode?: string,
+): Promise<Contact[]> {
+  if (session.mode === 'demo' || !session.accessToken) {
+    await new Promise((r) => setTimeout(r, 450));
+    return [
+      normalizeContact(
+        {
+          firstName: 'Stefan',
+          lastName: 'Krämer',
+          company: 'Krämer Logistik GmbH',
+          jobTitle: 'Leiter Fuhrpark',
+          emails: [{ address: 's.kraemer@kraemer-logistik.de' }],
+          phones: [
+            { number: '+49 221 908877', type: 'business' },
+            { number: '+49 173 6611220', type: 'mobile' },
+          ],
+          addresses: [
+            {
+              type: 'business',
+              street: 'Industriering 14',
+              postalCode: '50679',
+              city: 'Köln',
+              country: 'Deutschland',
+            },
+          ],
+          notes: 'Aus Outlook-Posteingang erkannt (Signatur)',
+        },
+        'Outlook-Postfach (Demo)',
+        defaultCountryCode,
+      ),
+      normalizeContact(
+        {
+          title: 'Dr.',
+          firstName: 'Katrin',
+          lastName: 'Vogel',
+          company: 'Vogel & Partner Rechtsanwälte',
+          jobTitle: 'Partnerin',
+          emails: [{ address: 'vogel@vogel-partner.de' }],
+          phones: [{ number: '+49 69 7744110', type: 'business' }],
+          addresses: [
+            {
+              type: 'business',
+              street: 'Taunusanlage 12',
+              postalCode: '60325',
+              city: 'Frankfurt am Main',
+              country: 'Deutschland',
+            },
+          ],
+          notes: 'Aus Outlook-Posteingang erkannt (Signatur)',
+        },
+        'Outlook-Postfach (Demo)',
+        defaultCountryCode,
+      ),
+    ];
+  }
+
+  const data = await graphFetch<{
+    value?: Array<{
+      subject?: string;
+      from?: { emailAddress?: { name?: string; address?: string } };
+      body?: { contentType?: string; content?: string };
+    }>;
+  }>(
+    session.accessToken,
+    `/me/messages?$top=${limit}&$select=subject,from,body&$orderby=receivedDateTime desc`,
+  );
+
+  const combinedBlocks: string[] = [];
+  for (const msg of data.value ?? []) {
+    const rawBody = msg.body?.content ?? '';
+    const plain =
+      msg.body?.contentType === 'html' ? stripHtmlToText(rawBody) : rawBody;
+    // Signatur steht typischerweise am Ende der Mail -> letzte 1200 Zeichen
+    const tail = plain.slice(-1200).trim();
+    if (tail) {
+      combinedBlocks.push(tail);
+    }
+  }
+
+  if (combinedBlocks.length === 0) return [];
+  const joinedText = combinedBlocks.join('\n\n---\n\n');
+
+  try {
+    const res = await fetch(`${BACKEND_URL}/api/extract/text`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: joinedText, sourceFile: 'Outlook-Postfach' }),
+    });
+    if (res.ok) {
+      const parsed = (await res.json()) as ExtractResponse;
+      return (parsed.contacts ?? []).map((c) =>
+        normalizeContact(c, 'Outlook-Postfach', defaultCountryCode),
+      );
+    }
+  } catch {
+    // Offline-Fallback
+  }
+
+  return parseUnstructuredTextHeuristic(joinedText, 'Outlook-Postfach', defaultCountryCode);
+}
+
 export async function syncContactsToOutlook(params: {
   session: MicrosoftSession;
   contacts: Contact[];
+  outlookContacts: OutlookExistingContact[];
   folderId: string;
+  folderName: string;
   extraCategories: string[];
   onProgress?: (progress: SyncProgress) => void;
-}): Promise<SyncReport> {
-  const { session, contacts, folderId, extraCategories, onProgress } = params;
+}): Promise<{ report: SyncReport; historyEntry: ImportHistoryEntry }> {
+  const {
+    session,
+    contacts,
+    outlookContacts,
+    folderId,
+    folderName,
+    extraCategories,
+    onProgress,
+  } = params;
   const selected = contacts.filter((c) => c.selected);
+  const outlookById = new Map(outlookContacts.map((oc) => [oc.id, oc]));
 
   const report: SyncReport = {
     created: 0,
@@ -151,6 +317,8 @@ export async function syncContactsToOutlook(params: {
     skipped: 0,
     errors: [],
   };
+  const createdOutlookIds: string[] = [];
+  const updatedSnapshots: SyncUndoRecord[] = [];
 
   for (let i = 0; i < selected.length; i++) {
     const contact = selected[i];
@@ -165,34 +333,54 @@ export async function syncContactsToOutlook(params: {
       continue;
     }
 
+    const existingOutlook =
+      contact.duplicate?.source === 'outlook'
+        ? outlookById.get(contact.duplicate.matchedId)
+        : undefined;
+
     if (session.mode === 'demo' || !session.accessToken) {
-      await new Promise((r) => setTimeout(r, 180));
-      if (contact.duplicate?.source === 'outlook' && contact.duplicateAction === 'update') {
+      await new Promise((r) => setTimeout(r, 140));
+      if (existingOutlook && contact.duplicateAction === 'update') {
+        const merged = mergeContactWithOutlook(contact, existingOutlook, extraCategories);
+        updatedSnapshots.push({
+          outlookId: existingOutlook.id,
+          displayName: contact.displayName,
+          previousPayload: merged.previousPayload,
+        });
         report.updated++;
       } else {
+        createdOutlookIds.push(`demo-created-${contact.id}`);
         report.created++;
       }
       continue;
     }
 
     try {
-      const payload = toGraphContactPayload(contact, extraCategories);
-
-      if (contact.duplicate?.source === 'outlook' && contact.duplicateAction === 'update') {
-        await graphFetch(session.accessToken, `/me/contacts/${contact.duplicate.matchedId}`, {
+      if (existingOutlook && contact.duplicateAction === 'update') {
+        const merged = mergeContactWithOutlook(contact, existingOutlook, extraCategories);
+        await graphFetch(session.accessToken, `/me/contacts/${existingOutlook.id}`, {
           method: 'PATCH',
-          body: JSON.stringify(payload),
+          body: JSON.stringify(merged.mergedPayload),
+        });
+        updatedSnapshots.push({
+          outlookId: existingOutlook.id,
+          displayName: contact.displayName,
+          previousPayload: merged.previousPayload,
         });
         report.updated++;
       } else {
+        const payload = toGraphContactPayload(contact, extraCategories);
         const endpoint =
           folderId && folderId !== 'default'
             ? `/me/contactFolders/${folderId}/contacts`
             : '/me/contacts';
-        await graphFetch(session.accessToken, endpoint, {
+        const created = await graphFetch<{ id?: string }>(session.accessToken, endpoint, {
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        if (created.id) {
+          createdOutlookIds.push(created.id);
+        }
         report.created++;
       }
     } catch (err) {
@@ -204,7 +392,61 @@ export async function syncContactsToOutlook(params: {
     }
   }
 
-  return report;
+  const historyEntry: ImportHistoryEntry = {
+    id: generateId(),
+    timestamp: new Date().toISOString(),
+    sourceFiles: Array.from(new Set(selected.map((c) => c.sourceFile))),
+    folderName,
+    mode: session.mode,
+    report,
+    createdOutlookIds,
+    updatedSnapshots,
+    backupVCard: contactsToVCard(selected, '3.0'),
+    undone: false,
+  };
+
+  return { report, historyEntry };
+}
+
+export async function undoOutlookSync(
+  session: MicrosoftSession,
+  entry: ImportHistoryEntry,
+): Promise<{ deleted: number; restored: number; errors: string[] }> {
+  let deleted = 0;
+  let restored = 0;
+  const errors: string[] = [];
+
+  if (session.mode === 'demo' || !session.accessToken) {
+    await new Promise((r) => setTimeout(r, 350));
+    return {
+      deleted: entry.createdOutlookIds.length,
+      restored: entry.updatedSnapshots.length,
+      errors: [],
+    };
+  }
+
+  for (const id of entry.createdOutlookIds) {
+    try {
+      await graphFetch(session.accessToken, `/me/contacts/${id}`, { method: 'DELETE' });
+      deleted++;
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  for (const snap of entry.updatedSnapshots) {
+    try {
+      await graphFetch(session.accessToken, `/me/contacts/${snap.outlookId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(snap.previousPayload),
+      });
+      restored++;
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return { deleted, restored, errors };
 }
 
 export async function sendFallbackEmail(params: {
@@ -231,33 +473,135 @@ export async function sendFallbackEmail(params: {
   };
 }
 
+function triggerBrowserDownload(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export type ExportFormat =
+  | 'vcf'
+  | 'vcf-zip'
+  | 'csv'
+  | 'google-csv'
+  | 'xlsx'
+  | 'ldif'
+  | 'pdf';
+
 export async function saveLocalExport(
   contacts: Contact[],
-  format: 'vcf' | 'csv',
+  format: ExportFormat,
+  options?: {
+    vCardVersion?: VCardVersion;
+    zipNaming?: 'fullname' | 'lastname_first' | 'company_name';
+    defaultBaseName?: string;
+  },
 ): Promise<boolean> {
-  const selected = contacts.filter((c) => c.selected);
-  const content = format === 'vcf' ? contactsToVCard(selected) : contactsToOutlookCsv(selected);
-  const defaultName = format === 'vcf' ? 'kontakte.vcf' : 'outlook-kontakte.csv';
+  const version = options?.vCardVersion ?? '3.0';
+  const base = options?.defaultBaseName || 'kontakte';
+
+  if (format === 'vcf-zip') {
+    const zipBytes = await contactsToIndividualVCardZip(
+      contacts,
+      version,
+      options?.zipNaming ?? 'fullname',
+    );
+    const fileName = `${base}-einzel-vcards.zip`;
+    if (window.kontaktDesktop?.saveBinaryFile) {
+      const res = await window.kontaktDesktop.saveBinaryFile({
+        defaultName: fileName,
+        bytes: Array.from(zipBytes),
+        filterName: 'ZIP Archiv',
+        extension: 'zip',
+      });
+      return res.saved;
+    }
+    triggerBrowserDownload(new Blob([zipBytes.slice()], { type: 'application/zip' }), fileName);
+    return true;
+  }
+
+  if (format === 'xlsx') {
+    const xlsxBytes = contactsToExcelBuffer(contacts);
+    const fileName = `${base}.xlsx`;
+    if (window.kontaktDesktop?.saveBinaryFile) {
+      const res = await window.kontaktDesktop.saveBinaryFile({
+        defaultName: fileName,
+        bytes: Array.from(xlsxBytes),
+        filterName: 'Excel Arbeitsmappe',
+        extension: 'xlsx',
+      });
+      return res.saved;
+    }
+    triggerBrowserDownload(
+      new Blob([xlsxBytes.slice()], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      }),
+      fileName,
+    );
+    return true;
+  }
+
+  if (format === 'pdf') {
+    const html = contactsToPrintableHtml(contacts);
+    const fileName = `${base}.pdf`;
+    if (window.kontaktDesktop?.printHtmlToPdf) {
+      const res = await window.kontaktDesktop.printHtmlToPdf({
+        defaultName: fileName,
+        html,
+      });
+      return res.saved;
+    }
+    const win = window.open('', '_blank');
+    if (win) {
+      win.document.write(html);
+      win.document.close();
+      win.focus();
+      win.print();
+    }
+    return true;
+  }
+
+  let content = '';
+  let defaultName = `${base}.vcf`;
+  let filterName = 'vCard Datei';
+  let extension = 'vcf';
+  let mime = 'text/vcard;charset=utf-8';
+
+  if (format === 'vcf') {
+    content = contactsToVCard(contacts, version);
+  } else if (format === 'csv') {
+    content = contactsToOutlookCsv(contacts);
+    defaultName = `outlook-${base}.csv`;
+    filterName = 'Outlook CSV Datei';
+    extension = 'csv';
+    mime = 'text/csv;charset=utf-8';
+  } else if (format === 'google-csv') {
+    content = contactsToGoogleCsv(contacts);
+    defaultName = `google-${base}.csv`;
+    filterName = 'Google CSV Datei';
+    extension = 'csv';
+    mime = 'text/csv;charset=utf-8';
+  } else if (format === 'ldif') {
+    content = contactsToLdif(contacts);
+    defaultName = `thunderbird-${base}.ldif`;
+    filterName = 'Thunderbird LDIF';
+    extension = 'ldif';
+    mime = 'text/plain;charset=utf-8';
+  }
 
   if (window.kontaktDesktop?.saveTextFile) {
     const res = await window.kontaktDesktop.saveTextFile({
       defaultName,
       content,
-      filterName: format === 'vcf' ? 'vCard Datei' : 'Outlook CSV Datei',
-      extension: format,
+      filterName,
+      extension,
     });
     return res.saved;
   }
 
-  // Browser-Fallback (Blob-Download)
-  const blob = new Blob([content], {
-    type: format === 'vcf' ? 'text/vcard;charset=utf-8' : 'text/csv;charset=utf-8',
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = defaultName;
-  a.click();
-  URL.revokeObjectURL(url);
+  triggerBrowserDownload(new Blob([content], { type: mime }), defaultName);
   return true;
 }

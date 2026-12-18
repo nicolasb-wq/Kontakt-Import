@@ -1,28 +1,69 @@
+import jsQR from 'jsqr';
 import {
   classifyFile,
+  decodeTextBuffer,
   getFileExtension,
+  inspectTabularBuffer,
   normalizeContact,
-  parseCsvText,
-  parseExcelBuffer,
   parseJsonText,
+  parseLdifText,
+  parseMeCardText,
   parseUnstructuredTextHeuristic,
   parseVCardText,
   type Contact,
   type ExtractResponse,
+  type MappingPreset,
+  type TabularInspection,
 } from '@kontakt-import/shared';
 
 export const BACKEND_URL = (
   import.meta.env.VITE_BACKEND_URL || 'http://localhost:4000'
 ).replace(/\/$/, '');
 
+const PRESETS_KEY = 'kontakt_import_mapping_presets_v1';
+const TABULAR_EXTENSIONS = new Set(['csv', 'tsv', 'xlsx', 'xls', 'xlsm', 'xlsb']);
+
 export interface ProcessedBatch {
   contacts: Contact[];
+  pendingTables: TabularInspection[];
   notices: string[];
   sources: Array<{ name: string; count: number; mode: 'local' | 'ai' | 'heuristic' }>;
 }
 
-export async function processUploadedFiles(files: File[]): Promise<ProcessedBatch> {
+/**
+ * Dekodiert lokal auf einem Canvas einen QR-Code aus einem Bild (vCard / MECARD) – 100 % offline.
+ */
+export async function decodeQrFromImageFile(file: File): Promise<string | null> {
+  if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') {
+    return null;
+  }
+  try {
+    const bitmap = await createImageBitmap(file);
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const imageData = ctx.getImageData(0, 0, width, height);
+    const code = jsQR(imageData.data, width, height, { inversionAttempts: 'attemptBoth' });
+    return code?.data?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function processUploadedFiles(
+  files: File[],
+  defaultCountryCode?: string,
+): Promise<ProcessedBatch> {
   const allContacts: Contact[] = [];
+  const pendingTables: TabularInspection[] = [];
   const notices: string[] = [];
   const sources: ProcessedBatch['sources'] = [];
 
@@ -31,28 +72,54 @@ export async function processUploadedFiles(files: File[]): Promise<ProcessedBatc
     const ext = getFileExtension(file.name);
 
     try {
-      if (kind === 'structured') {
-        let parsed: Contact[] = [];
-        if (ext === 'xlsx' || ext === 'xls') {
-          const buf = await file.arrayBuffer();
-          parsed = parseExcelBuffer(buf, file.name);
-        } else if (ext === 'vcf' || ext === 'vcard') {
-          const text = await file.text();
-          parsed = parseVCardText(text, file.name);
-        } else if (ext === 'json') {
-          const text = await file.text();
-          parsed = parseJsonText(text, file.name);
+      if (TABULAR_EXTENSIONS.has(ext)) {
+        const buf = await file.arrayBuffer();
+        const inspection = inspectTabularBuffer(buf, file.name);
+        if (inspection.sheets.length === 0) {
+          notices.push(`In "${file.name}" wurden keine auslesbaren Zeilen gefunden.`);
         } else {
-          const text = await file.text();
-          parsed = parseCsvText(text, file.name);
+          pendingTables.push(inspection);
         }
+        continue;
+      }
+
+      if (kind === 'structured') {
+        const buf = await file.arrayBuffer();
+        const decoded = decodeTextBuffer(buf);
+        let parsed: Contact[] = [];
+
+        if (ext === 'vcf' || ext === 'vcard') {
+          parsed = parseVCardText(decoded.text, file.name, defaultCountryCode);
+        } else if (ext === 'ldif') {
+          parsed = parseLdifText(decoded.text, file.name, defaultCountryCode);
+        } else if (ext === 'json') {
+          parsed = parseJsonText(decoded.text, file.name, defaultCountryCode);
+        }
+
         allContacts.push(...parsed);
         sources.push({ name: file.name, count: parsed.length, mode: 'local' });
-      } else {
-        // Unstrukturierte Dateien (PDF, DOCX, TXT) & Bilder über das Backend senden
+        continue;
+      }
+
+      if (kind === 'image') {
+        // 1. Zuerst lokal auf QR-Code prüfen (vCard / MECARD) — 100 % offline
+        const qrPayload = await decodeQrFromImageFile(file);
+        if (qrPayload) {
+          const qrContacts = /^MECARD:/i.test(qrPayload)
+            ? parseMeCardText(qrPayload, `${file.name} (QR)`, defaultCountryCode)
+            : /BEGIN:VCARD/i.test(qrPayload)
+              ? parseVCardText(qrPayload, `${file.name} (QR)`, defaultCountryCode)
+              : [];
+          if (qrContacts.length > 0) {
+            allContacts.push(...qrContacts);
+            sources.push({ name: `${file.name} (QR)`, count: qrContacts.length, mode: 'local' });
+            continue;
+          }
+        }
+
+        // 2. Kein QR-Code -> Backend KI-Vision für Foto/Visitenkarte
         const formData = new FormData();
         formData.append('file', file);
-
         try {
           const res = await fetch(`${BACKEND_URL}/api/extract/file`, {
             method: 'POST',
@@ -63,40 +130,93 @@ export async function processUploadedFiles(files: File[]): Promise<ProcessedBatc
             throw new Error(err.error || `Backend HTTP ${res.status}`);
           }
           const data = (await res.json()) as ExtractResponse;
-          const normalized = (data.contacts ?? []).map((c) => normalizeContact(c, file.name));
+          const normalized = (data.contacts ?? []).map((c) =>
+            normalizeContact(c, file.name, defaultCountryCode),
+          );
           allContacts.push(...normalized);
           sources.push({ name: file.name, count: normalized.length, mode: data.mode });
-          if (data.warnings?.length) {
-            notices.push(...data.warnings);
-          }
-        } catch (backendErr) {
-          // Falls Backend lokal nicht läuft und es eine Textdatei ist -> lokaler Fallback
-          if (ext === 'txt' || ext === 'md' || ext === 'eml') {
-            const text = await file.text();
-            const fallback = parseUnstructuredTextHeuristic(text, file.name);
-            allContacts.push(...fallback);
-            sources.push({ name: file.name, count: fallback.length, mode: 'heuristic' });
-            notices.push(
-              `Backend nicht erreichbar – "${file.name}" wurde lokal per Heuristik verarbeitet.`,
-            );
-          } else {
-            const msg = backendErr instanceof Error ? backendErr.message : String(backendErr);
-            notices.push(`"${file.name}" konnte nicht verarbeitet werden: ${msg}`);
-          }
+          if (data.warnings?.length) notices.push(...data.warnings);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          notices.push(
+            `Foto "${file.name}" enthält keinen QR-Code und KI-Vision war nicht erreichbar (${msg}).`,
+          );
         }
+        continue;
       }
+
+      // Unstrukturierte Dokumente: PDF / DOCX / TXT
+      let localText = '';
+      if ((ext === 'pdf' || ext === 'docx') && window.kontaktDesktop?.extractDocument) {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const extracted = await window.kontaktDesktop.extractDocument({
+          fileName: file.name,
+          bytes: Array.from(buf),
+        });
+        localText = extracted.text ?? '';
+      } else if (ext === 'txt' || ext === 'md' || ext === 'eml') {
+        const buf = await file.arrayBuffer();
+        localText = decodeTextBuffer(buf).text;
+      }
+
+      if (localText.trim()) {
+        // Optional über Backend-KI verfeinern, sonst sofort 100 % offline über Heuristik
+        try {
+          const res = await fetch(`${BACKEND_URL}/api/extract/text`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: localText, sourceFile: file.name }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as ExtractResponse;
+            const normalized = (data.contacts ?? []).map((c) =>
+              normalizeContact(c, file.name, defaultCountryCode),
+            );
+            allContacts.push(...normalized);
+            sources.push({ name: file.name, count: normalized.length, mode: data.mode });
+            continue;
+          }
+        } catch {
+          // Stiller Offline-Fallback ohne Fehler
+        }
+
+        const offline = parseUnstructuredTextHeuristic(localText, file.name, defaultCountryCode);
+        allContacts.push(...offline);
+        sources.push({ name: file.name, count: offline.length, mode: 'local' });
+        continue;
+      }
+
+      // Letzter Fallback: Datei direkt ans Backend (z. B. Browser-Preview ohne Electron)
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch(`${BACKEND_URL}/api/extract/file`, {
+        method: 'POST',
+        body: formData,
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error || `Backend HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as ExtractResponse;
+      const normalized = (data.contacts ?? []).map((c) =>
+        normalizeContact(c, file.name, defaultCountryCode),
+      );
+      allContacts.push(...normalized);
+      sources.push({ name: file.name, count: normalized.length, mode: data.mode });
+      if (data.warnings?.length) notices.push(...data.warnings);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       notices.push(`Fehler bei "${file.name}": ${msg}`);
     }
   }
 
-  return { contacts: allContacts, notices, sources };
+  return { contacts: allContacts, pendingTables, notices, sources };
 }
 
 export async function processPastedText(
   text: string,
   sourceLabel = 'Zwischenablage',
+  defaultCountryCode?: string,
 ): Promise<ProcessedBatch> {
   try {
     const res = await fetch(`${BACKEND_URL}/api/extract/text`, {
@@ -106,26 +226,54 @@ export async function processPastedText(
     });
     if (res.ok) {
       const data = (await res.json()) as ExtractResponse;
-      const normalized = (data.contacts ?? []).map((c) => normalizeContact(c, sourceLabel));
+      const normalized = (data.contacts ?? []).map((c) =>
+        normalizeContact(c, sourceLabel, defaultCountryCode),
+      );
       return {
         contacts: normalized,
+        pendingTables: [],
         notices: data.warnings ?? [],
         sources: [{ name: sourceLabel, count: normalized.length, mode: data.mode }],
       };
     }
   } catch {
-    // Fallback auf lokale Heuristik, wenn Backend nicht läuft
+    // Offline-Fallback
   }
 
-  const fallback = parseUnstructuredTextHeuristic(text, sourceLabel);
+  const fallback = parseUnstructuredTextHeuristic(text, sourceLabel, defaultCountryCode);
   return {
     contacts: fallback,
+    pendingTables: [],
     notices:
       fallback.length === 0
         ? ['Keine eindeutigen Kontaktdaten im eingefügten Text gefunden.']
         : [],
     sources: [{ name: sourceLabel, count: fallback.length, mode: 'heuristic' }],
   };
+}
+
+export function loadMappingPresets(): MappingPreset[] {
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as MappingPreset[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveMappingPreset(preset: MappingPreset): MappingPreset[] {
+  const existing = loadMappingPresets().filter((p) => p.name !== preset.name);
+  const next = [preset, ...existing].slice(0, 25);
+  localStorage.setItem(PRESETS_KEY, JSON.stringify(next));
+  return next;
+}
+
+export function deleteMappingPreset(id: string): MappingPreset[] {
+  const next = loadMappingPresets().filter((p) => p.id !== id);
+  localStorage.setItem(PRESETS_KEY, JSON.stringify(next));
+  return next;
 }
 
 export function createSampleContacts(): Contact[] {
@@ -198,7 +346,6 @@ export function createSampleContacts(): Contact[] {
       birthday: '1990-11-03',
       notes: 'Interessiert an Angebot im Q2',
     },
-    // Absichtliches Datei-Duplikat zum Demonstrieren der Duplikat-Ampel
     {
       firstName: 'Markus',
       lastName: 'Hoffmann',
@@ -207,7 +354,6 @@ export function createSampleContacts(): Contact[] {
       emails: [{ address: 'm.hoffmann@nordwind.de' }],
       phones: [{ number: '0171 9988223', type: 'mobile' }],
     },
-    // Kontakt mit Hinweis (fehlende E-Mail/Telefon-Warnung demonstrierbar oder unvollständig)
     {
       firstName: 'Lukas',
       lastName: 'Richter',

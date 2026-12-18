@@ -1,0 +1,22 @@
+#!/bin/bash
+set -e
+
+APP_PATH="/Applications/Kontakt-Import.app"
+CONSOLE_USER=$(stat -f "%Su" /dev/console || true)
+
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+  USER_HOME=$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory | awk '{print $2}')
+  DESKTOP_DIR="$USER_HOME/Desktop"
+
+  # Einmalige Abfrage nach Desktop-Button (Ja / Nein) ohne Terminal
+  CHOICE=$(su - "$CONSOLE_USER" -c "osascript -e 'button returned of (display dialog \"Soll ein Desktop-Button (Alias auf dem Schreibtisch) für Kontakt-Import erstellt werden?\" buttons {\"Nein\", \"Ja\"} default button \"Ja\" with title \"Kontakt-Import\")'" 2>/dev/null || echo "Nein")
+
+  if [ "$CHOICE" = "Ja" ] && [ -d "$DESKTOP_DIR" ]; then
+    su - "$CONSOLE_USER" -c "osascript -e 'tell application \"Finder\" to make alias file to POSIX file \"$APP_PATH\" at POSIX file \"$DESKTOP_DIR\"'" >/dev/null 2>&1 || true
+  fi
+
+  # App nach Installation automatisch starten
+  su - "$CONSOLE_USER" -c "open \"$APP_PATH\"" >/dev/null 2>&1 || true
+fi
+
+exit 0

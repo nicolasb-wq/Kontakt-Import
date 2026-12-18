@@ -5,6 +5,8 @@ import {
   Building2,
   CheckCircle2,
   Copy,
+  GitMerge,
+  LayoutGrid,
   List,
   Mail,
   Pencil,
@@ -12,25 +14,41 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
+  Tag,
   Trash2,
 } from 'lucide-react';
 import {
   groupContactsByCompany,
+  isJunkContact,
   type Contact,
   type DuplicateAction,
+  type OutlookExistingContact,
 } from '@kontakt-import/shared';
 import { translations, type Language } from '../i18n';
+import { ContactCardGrid } from './ContactCardGrid';
 import { EditDrawer } from './EditDrawer';
+import { MergePreviewModal } from './MergePreviewModal';
+
+type ViewMode = 'table' | 'company' | 'cards';
+type SortMode = 'default' | 'nameAsc' | 'companyAsc' | 'statusFirst';
 
 interface ReviewStepProps {
   contacts: Contact[];
+  outlookContacts: OutlookExistingContact[];
   language: Language;
+  defaultCountryCode: string;
   isCheckingOutlook: boolean;
   onUpdateContact: (updated: Contact) => void;
   onDeleteContact: (id: string) => void;
   onToggleSelect: (id: string) => void;
   onToggleSelectAll: (selected: boolean) => void;
   onChangeDuplicateAction: (id: string, action: DuplicateAction) => void;
+  onBulkSkipFileDuplicates: () => void;
+  onBulkMergeOutlookDuplicates: () => void;
+  onBulkDeselectJunk: () => void;
+  onBulkAddCategory: (category: string) => void;
+  onChangeDefaultCountryCode: (code: string) => void;
   onCheckOutlookDuplicates: () => Promise<void>;
   onAddMoreFiles: () => void;
   onContinueToSave: () => void;
@@ -38,61 +56,104 @@ interface ReviewStepProps {
 
 export function ReviewStep({
   contacts,
+  outlookContacts,
   language,
+  defaultCountryCode,
   isCheckingOutlook,
   onUpdateContact,
   onDeleteContact,
   onToggleSelect,
   onToggleSelectAll,
   onChangeDuplicateAction,
+  onBulkSkipFileDuplicates,
+  onBulkMergeOutlookDuplicates,
+  onBulkDeselectJunk,
+  onBulkAddCategory,
+  onChangeDefaultCountryCode,
   onCheckOutlookDuplicates,
   onAddMoreFiles,
   onContinueToSave,
 }: ReviewStepProps) {
   const t = translations[language].review;
   const [search, setSearch] = useState('');
-  const [grouped, setGrouped] = useState(false);
+  const [viewMode, setViewMode] = useState<ViewMode>('table');
+  const [sortMode, setSortMode] = useState<SortMode>('default');
+  const [bulkCat, setBulkCat] = useState('');
   const [editing, setEditing] = useState<Contact | null>(null);
+  const [mergeTarget, setMergeTarget] = useState<{
+    incoming: Contact;
+    existing: OutlookExistingContact;
+  } | null>(null);
+
+  const outlookById = useMemo(
+    () => new Map(outlookContacts.map((oc) => [oc.id, oc])),
+    [outlookContacts],
+  );
 
   const stats = useMemo(() => {
     let selected = 0;
     let warnings = 0;
     let fileDupes = 0;
     let outlookDupes = 0;
+    let junkCount = 0;
     for (const c of contacts) {
       if (c.selected) selected++;
       if (c.warnings.length > 0) warnings++;
       if (c.duplicate?.source === 'file') fileDupes++;
       if (c.duplicate?.source === 'outlook') outlookDupes++;
+      if (c.selected && isJunkContact(c)) junkCount++;
     }
-    return { total: contacts.length, selected, warnings, fileDupes, outlookDupes };
+    return { total: contacts.length, selected, warnings, fileDupes, outlookDupes, junkCount };
   }, [contacts]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return contacts;
-    return contacts.filter((c) => {
-      const hay = [
-        c.displayName,
-        c.company,
-        c.jobTitle,
-        c.sourceFile,
-        ...c.emails.map((e) => e.address),
-        ...c.phones.map((p) => p.number),
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(q);
-    });
-  }, [contacts, search]);
+    const list = q
+      ? contacts.filter((c) => {
+          const hay = [
+            c.displayName,
+            c.company,
+            c.jobTitle,
+            c.sourceFile,
+            ...c.emails.map((e) => e.address),
+            ...c.phones.map((p) => p.number),
+            ...c.categories,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(q);
+        })
+      : [...contacts];
+
+    if (sortMode === 'nameAsc') {
+      list.sort((a, b) =>
+        (a.lastName || a.displayName).localeCompare(b.lastName || b.displayName, 'de'),
+      );
+    } else if (sortMode === 'companyAsc') {
+      list.sort((a, b) => (a.company || 'zzz').localeCompare(b.company || 'zzz', 'de'));
+    } else if (sortMode === 'statusFirst') {
+      const score = (c: Contact) => (c.duplicate ? 0 : c.warnings.length > 0 ? 1 : 2);
+      list.sort((a, b) => score(a) - score(b));
+    }
+
+    return list;
+  }, [contacts, search, sortMode]);
 
   const groups = useMemo(
-    () => (grouped ? groupContactsByCompany(filtered, t.noCompany) : []),
-    [filtered, grouped, t.noCompany],
+    () => (viewMode === 'company' ? groupContactsByCompany(filtered, t.noCompany) : []),
+    [filtered, viewMode, t.noCompany],
   );
 
   const allSelected = contacts.length > 0 && stats.selected === contacts.length;
+
+  const openMergePreview = (c: Contact) => {
+    if (!c.duplicate || c.duplicate.source !== 'outlook') return;
+    const existing = outlookById.get(c.duplicate.matchedId);
+    if (existing) {
+      setMergeTarget({ incoming: c, existing });
+    }
+  };
 
   const renderRow = (c: Contact) => (
     <tr
@@ -164,17 +225,29 @@ export function ReviewStep({
                 <Copy className="h-3 w-3" />
                 {c.duplicate.source === 'outlook' ? t.dupeOutlook : t.dupeFile}
               </span>
-              <select
-                value={c.duplicateAction}
-                onChange={(e) => onChangeDuplicateAction(c.id, e.target.value as DuplicateAction)}
-                className="w-fit rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-              >
-                <option value="skip">{t.actionSkip}</option>
-                {c.duplicate.source === 'outlook' && (
-                  <option value="update">{t.actionUpdate}</option>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  value={c.duplicateAction}
+                  onChange={(e) => onChangeDuplicateAction(c.id, e.target.value as DuplicateAction)}
+                  className="w-fit rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <option value="skip">{t.actionSkip}</option>
+                  {c.duplicate.source === 'outlook' && (
+                    <option value="update">{t.actionUpdate}</option>
+                  )}
+                  <option value="create">{t.actionCreate}</option>
+                </select>
+                {c.duplicate.source === 'outlook' && outlookById.has(c.duplicate.matchedId) && (
+                  <button
+                    type="button"
+                    onClick={() => openMergePreview(c)}
+                    className="inline-flex items-center gap-1 rounded-md border border-blue-200 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-50 dark:border-blue-900 dark:text-blue-300"
+                  >
+                    <GitMerge className="h-3 w-3" />
+                    {t.mergePreviewBtn}
+                  </button>
                 )}
-                <option value="create">{t.actionCreate}</option>
-              </select>
+              </div>
             </>
           ) : c.warnings.length > 0 ? (
             <span className="inline-flex w-fit items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
@@ -269,9 +342,87 @@ export function ReviewStep({
         ))}
       </div>
 
-      {/* Toolbar */}
+      {/* Bulk Action & Cleanup Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-400">
+            <Sparkles className="h-3.5 w-3.5 text-[#0078d4] dark:text-[#4cc2ff]" />
+            {t.bulkTitle}
+          </span>
+
+          {stats.fileDupes > 0 && (
+            <button
+              type="button"
+              onClick={onBulkSkipFileDuplicates}
+              className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
+            >
+              {t.bulkSkipFileDupes}
+            </button>
+          )}
+
+          {stats.outlookDupes > 0 && (
+            <button
+              type="button"
+              onClick={onBulkMergeOutlookDuplicates}
+              className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300"
+            >
+              {t.bulkMergeOutlookDupes}
+            </button>
+          )}
+
+          {stats.junkCount > 0 && (
+            <button
+              type="button"
+              onClick={onBulkDeselectJunk}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              {t.bulkHideJunk} ({stats.junkCount})
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs text-slate-500">{t.countryCodeLabel}</span>
+            <select
+              value={defaultCountryCode}
+              onChange={(e) => onChangeDefaultCountryCode(e.target.value)}
+              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              <option value="">{t.countryNone}</option>
+              <option value="+49">🇩🇪 +49</option>
+              <option value="+43">🇦🇹 +43</option>
+              <option value="+41">🇨🇭 +41</option>
+              <option value="+1">🇺🇸 +1</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <input
+              value={bulkCat}
+              onChange={(e) => setBulkCat(e.target.value)}
+              placeholder={t.bulkCategoryPlaceholder}
+              className="w-44 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+            <button
+              type="button"
+              disabled={!bulkCat.trim() || stats.selected === 0}
+              onClick={() => {
+                onBulkAddCategory(bulkCat.trim());
+                setBulkCat('');
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              <Tag className="h-3 w-3" />
+              {t.bulkCategoryApply}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Search, Sort & 3-Mode View Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="relative flex-1 min-w-[240px]">
+        <div className="relative min-w-[240px] flex-1">
           <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
           <input
             value={search}
@@ -281,40 +432,78 @@ export function ReviewStep({
           />
         </div>
 
-        <div className="flex items-center rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-700 dark:bg-[#1e222a]">
-          <button
-            type="button"
-            onClick={() => setGrouped(false)}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
-              !grouped
-                ? 'bg-slate-100 text-slate-900 dark:bg-slate-700 dark:text-white'
-                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
-            }`}
-          >
-            <List className="h-3.5 w-3.5" />
-            {t.flatList}
-          </button>
-          <button
-            type="button"
-            onClick={() => setGrouped(true)}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
-              grouped
-                ? 'bg-slate-100 text-slate-900 dark:bg-slate-700 dark:text-white'
-                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
-            }`}
-          >
-            <Building2 className="h-3.5 w-3.5" />
-            {t.groupByCompany}
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-[#1e222a]">
+            <span className="text-slate-500">{t.sortLabel}</span>
+            <select
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as SortMode)}
+              className="bg-transparent font-medium text-slate-800 focus:outline-none dark:text-slate-100"
+            >
+              <option value="default">{t.sortDefault}</option>
+              <option value="nameAsc">{t.sortNameAsc}</option>
+              <option value="companyAsc">{t.sortCompanyAsc}</option>
+              <option value="statusFirst">{t.sortStatus}</option>
+            </select>
+          </div>
+
+          <div className="flex items-center rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-700 dark:bg-[#1e222a]">
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+                viewMode === 'table'
+                  ? 'bg-slate-100 text-slate-900 dark:bg-slate-700 dark:text-white'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+              }`}
+            >
+              <List className="h-3.5 w-3.5" />
+              {t.flatList}
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('company')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+                viewMode === 'company'
+                  ? 'bg-slate-100 text-slate-900 dark:bg-slate-700 dark:text-white'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+              }`}
+            >
+              <Building2 className="h-3.5 w-3.5" />
+              {t.groupByCompany}
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+                viewMode === 'cards'
+                  ? 'bg-slate-100 text-slate-900 dark:bg-slate-700 dark:text-white'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              {t.cardGrid}
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Table / Grouped Tables */}
+      {/* Content Views */}
       {filtered.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-[#1e222a]">
           {t.empty}
         </div>
-      ) : grouped ? (
+      ) : viewMode === 'cards' ? (
+        <ContactCardGrid
+          contacts={filtered}
+          language={language}
+          onToggleSelect={onToggleSelect}
+          onEdit={setEditing}
+          onDelete={onDeleteContact}
+          onChangeDuplicateAction={onChangeDuplicateAction}
+          onPreviewMerge={openMergePreview}
+        />
+      ) : viewMode === 'company' ? (
         <div className="space-y-4">
           {groups.map((group) => (
             <div
@@ -374,6 +563,15 @@ export function ReviewStep({
             onUpdateContact(updated);
             setEditing(null);
           }}
+        />
+      )}
+
+      {mergeTarget && (
+        <MergePreviewModal
+          incoming={mergeTarget.incoming}
+          existing={mergeTarget.existing}
+          language={language}
+          onClose={() => setMergeTarget(null)}
         />
       )}
     </div>

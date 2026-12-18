@@ -1,4 +1,13 @@
-import { BookUser, CheckCircle2, Globe, LogOut, Moon, Sun } from 'lucide-react';
+import {
+  BookUser,
+  CheckCircle2,
+  DownloadCloud,
+  Globe,
+  History,
+  LogOut,
+  Moon,
+  Sun,
+} from 'lucide-react';
 import { translations, type Language } from '../i18n';
 import type { MicrosoftSession } from '../services/graphClient';
 
@@ -14,6 +23,10 @@ interface HeaderProps {
   onToggleDarkMode: () => void;
   session: MicrosoftSession | null;
   onDisconnect: () => void;
+  historyCount: number;
+  onOpenHistory: () => void;
+  updateState?: { status: string; version?: string } | null;
+  onInstallUpdate?: () => void;
 }
 
 export function Header({
@@ -26,6 +39,10 @@ export function Header({
   onToggleDarkMode,
   session,
   onDisconnect,
+  historyCount,
+  onOpenHistory,
+  updateState,
+  onInstallUpdate,
 }: HeaderProps) {
   const t = translations[language];
 
@@ -81,10 +98,35 @@ export function Header({
 
         {/* Right Controls */}
         <div className="flex items-center gap-2">
+          {updateState?.status === 'downloaded' && onInstallUpdate && (
+            <button
+              type="button"
+              onClick={onInstallUpdate}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+            >
+              <DownloadCloud className="h-3.5 w-3.5" />
+              <span>{t.header.updateReady.replace('{version}', updateState.version || '')}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenHistory}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <History className="h-3.5 w-3.5 text-[#0078d4] dark:text-[#4cc2ff]" />
+            <span className="hidden sm:inline">{t.header.historyButton}</span>
+            {historyCount > 0 && (
+              <span className="rounded-full bg-[#0078d4]/15 px-1.5 py-0.2 text-[10px] font-semibold text-[#0078d4] dark:bg-[#4cc2ff]/20 dark:text-[#4cc2ff]">
+                {historyCount}
+              </span>
+            )}
+          </button>
+
           {session ? (
             <div className="hidden items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs text-emerald-800 sm:flex dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300">
               <span className="h-2 w-2 rounded-full bg-emerald-500" />
-              <span className="max-w-[160px] truncate font-medium">
+              <span className="max-w-[140px] truncate font-medium">
                 {session.mode === 'demo' ? t.header.demoMode : session.userEmail}
               </span>
               <button

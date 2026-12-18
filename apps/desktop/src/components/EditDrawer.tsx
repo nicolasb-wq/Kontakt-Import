@@ -366,6 +366,15 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
                 />
               </div>
               <div className="col-span-2">
+                <label className={labelClass}>{t.photoUrl}</label>
+                <input
+                  className={inputClass}
+                  placeholder="https://..."
+                  value={draft.photoUrl ?? ''}
+                  onChange={(e) => setDraft({ ...draft, photoUrl: e.target.value || undefined })}
+                />
+              </div>
+              <div className="col-span-2">
                 <label className={labelClass}>{t.categories}</label>
                 <input
                   className={inputClass}

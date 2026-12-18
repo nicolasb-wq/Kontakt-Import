@@ -1,15 +1,29 @@
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
+import { decodeTextBuffer } from './encoding.js';
+import { normalizeContact, splitFullName } from './normalize.js';
+import { matchHeaderToField } from './tableInspector.js';
 import type {
   Contact,
   ContactAddress,
   ContactEmail,
   ContactPhone,
+  MappableField,
   SupportedInputKind,
 } from './types.js';
-import { normalizeContact } from './normalize.js';
 
-const STRUCTURED_EXTENSIONS = new Set(['csv', 'tsv', 'xlsx', 'xls', 'vcf', 'vcard', 'json']);
+const STRUCTURED_EXTENSIONS = new Set([
+  'csv',
+  'tsv',
+  'xlsx',
+  'xls',
+  'xlsm',
+  'xlsb',
+  'vcf',
+  'vcard',
+  'ldif',
+  'json',
+]);
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'heic', 'bmp', 'gif']);
 
 export function getFileExtension(fileName: string): string {
@@ -24,84 +38,20 @@ export function classifyFile(fileName: string): SupportedInputKind {
   return 'unstructured';
 }
 
-type FieldKey =
-  | 'title'
-  | 'firstName'
-  | 'middleName'
-  | 'lastName'
-  | 'fullName'
-  | 'company'
-  | 'department'
-  | 'jobTitle'
-  | 'email'
-  | 'email2'
-  | 'mobile'
-  | 'businessPhone'
-  | 'homePhone'
-  | 'street'
-  | 'postalCode'
-  | 'city'
-  | 'state'
-  | 'country'
-  | 'website'
-  | 'birthday'
-  | 'notes'
-  | 'categories';
-
-const HEADER_ALIASES: Record<FieldKey, string[]> = {
-  title: ['anrede', 'titel', 'title', 'prefix', 'salutation'],
-  firstName: ['vorname', 'first name', 'firstname', 'given name', 'givenname', 'vname'],
-  middleName: ['zweitname', 'middle name', 'middlename', 'weiterer vorname'],
-  lastName: ['nachname', 'familienname', 'last name', 'lastname', 'surname', 'nname'],
-  fullName: ['name', 'vollständiger name', 'full name', 'fullname', 'anzeigename', 'display name', 'kontakt'],
-  company: ['firma', 'unternehmen', 'organisation', 'company', 'organization', 'org', 'betrieb'],
-  department: ['abteilung', 'department', 'bereich'],
-  jobTitle: ['position', 'beruf', 'funktion', 'rolle', 'job title', 'jobtitle', 'role'],
-  email: ['e-mail', 'e mail', 'email', 'e-mail-adresse', 'e mail adresse', 'mail', 'email address', 'e-mail 1', 'e mail 1', 'email 1'],
-  email2: ['e-mail 2', 'e mail 2', 'email 2', 'weitere e-mail', 'weitere e mail', 'secondary email', 'private email'],
-  mobile: ['mobil', 'handy', 'mobiltelefon', 'mobile', 'mobile phone', 'cell', 'cell phone', 'smartphone'],
-  businessPhone: ['telefon', 'telefon geschäftlich', 'geschäftlich', 'phone', 'business phone', 'work phone', 'tel', 'festnetz', 'büro'],
-  homePhone: ['telefon privat', 'privat', 'home phone', 'private phone'],
-  street: ['straße', 'strasse', 'adresse', 'street', 'address', 'geschäftsadresse straße', 'business street'],
-  postalCode: ['plz', 'postleitzahl', 'postal code', 'zip', 'zipcode', 'zip code', 'business postal code'],
-  city: ['stadt', 'ort', 'wohnort', 'city', 'town', 'business city'],
-  state: ['bundesland', 'region', 'state', 'province', 'business state'],
-  country: ['land', 'staat', 'country', 'country/region', 'business country'],
-  website: ['website', 'webseite', 'homepage', 'url', 'web', 'internet'],
-  birthday: ['geburtstag', 'geburtsdatum', 'birthday', 'dob', 'date of birth'],
-  notes: ['notizen', 'notiz', 'bemerkung', 'bemerkungen', 'kommentar', 'notes', 'note', 'comment'],
-  categories: ['kategorie', 'kategorien', 'tags', 'gruppe', 'gruppen', 'categories', 'category', 'labels'],
-};
-
-function mapHeader(rawHeader: string): FieldKey | null {
-  const normalized = rawHeader
-    .trim()
-    .toLowerCase()
-    .replace(/[_-]+/g, ' ')
-    .replace(/\s+/g, ' ');
-  for (const [key, aliases] of Object.entries(HEADER_ALIASES) as [FieldKey, string[]][]) {
-    if (aliases.includes(normalized)) {
-      return key;
-    }
-  }
-  // Teilübereinstimmungen für typische Outlook-Spaltennamen
-  if (normalized.includes('e-mail') || normalized.includes('e mail') || normalized.includes('email')) return 'email';
-  if (normalized.includes('mobil') || normalized.includes('handy') || normalized.includes('cell')) return 'mobile';
-  if (normalized.includes('telefon') || normalized.includes('phone') || normalized.includes('tel.')) return 'businessPhone';
-  if (normalized.includes('firma') || normalized.includes('company')) return 'company';
-  return null;
-}
-
-function rowObjectToContact(row: Record<string, unknown>, sourceFile: string): Contact | null {
-  const mapped: Partial<Record<FieldKey, string>> = {};
+function rowObjectToContact(
+  row: Record<string, unknown>,
+  sourceFile: string,
+  defaultCountryCode?: string,
+): Contact | null {
+  const mapped: Partial<Record<Exclude<MappableField, 'ignore'>, string>> = {};
   const extraEmails: ContactEmail[] = [];
   const extraPhones: ContactPhone[] = [];
 
   for (const [col, rawVal] of Object.entries(row)) {
     const val = rawVal == null ? '' : String(rawVal).trim();
     if (!val) continue;
-    const field = mapHeader(col);
-    if (!field) continue;
+    const field = matchHeaderToField(col);
+    if (field === 'ignore') continue;
 
     if (field === 'email' || field === 'email2') {
       extraEmails.push({ address: val });
@@ -146,6 +96,7 @@ function rowObjectToContact(row: Record<string, unknown>, sourceFile: string): C
       phones: extraPhones,
       addresses,
       website: mapped.website,
+      photoUrl: mapped.photoUrl,
       birthday: mapped.birthday,
       notes: mapped.notes,
       categories: mapped.categories
@@ -156,10 +107,15 @@ function rowObjectToContact(row: Record<string, unknown>, sourceFile: string): C
         : [],
     },
     sourceFile,
+    defaultCountryCode,
   );
 }
 
-export function parseCsvText(csvText: string, sourceFile: string): Contact[] {
+export function parseCsvText(
+  csvText: string,
+  sourceFile: string,
+  defaultCountryCode?: string,
+): Contact[] {
   const cleaned = csvText.replace(/^\uFEFF/, '').trim();
   if (!cleaned) return [];
 
@@ -171,13 +127,26 @@ export function parseCsvText(csvText: string, sourceFile: string): Contact[] {
 
   const contacts: Contact[] = [];
   for (const row of result.data) {
-    const c = rowObjectToContact(row, sourceFile);
+    const c = rowObjectToContact(row, sourceFile, defaultCountryCode);
     if (c) contacts.push(c);
   }
   return contacts;
 }
 
-export function parseExcelBuffer(buffer: ArrayBuffer | Uint8Array, sourceFile: string): Contact[] {
+export function parseCsvBuffer(
+  buffer: ArrayBuffer | Uint8Array,
+  sourceFile: string,
+  defaultCountryCode?: string,
+): Contact[] {
+  const decoded = decodeTextBuffer(buffer);
+  return parseCsvText(decoded.text, sourceFile, defaultCountryCode);
+}
+
+export function parseExcelBuffer(
+  buffer: ArrayBuffer | Uint8Array,
+  sourceFile: string,
+  defaultCountryCode?: string,
+): Contact[] {
   const workbook = XLSX.read(buffer, { type: 'array' });
   const contacts: Contact[] = [];
 
@@ -189,7 +158,7 @@ export function parseExcelBuffer(buffer: ArrayBuffer | Uint8Array, sourceFile: s
       raw: false,
     });
     for (const row of rows) {
-      const c = rowObjectToContact(row, sourceFile);
+      const c = rowObjectToContact(row, sourceFile, defaultCountryCode);
       if (c) contacts.push(c);
     }
   }
@@ -205,7 +174,11 @@ function unescapeVCardValue(val: string): string {
     .trim();
 }
 
-export function parseVCardText(vcardText: string, sourceFile: string): Contact[] {
+export function parseVCardText(
+  vcardText: string,
+  sourceFile: string,
+  defaultCountryCode?: string,
+): Contact[] {
   // RFC 6350/2426 line unfolding
   const unfolded = vcardText.replace(/\r\n/g, '\n').replace(/\n[ \t]/g, '');
   const blocks = unfolded.split(/BEGIN:VCARD/i).slice(1);
@@ -227,6 +200,8 @@ export function parseVCardText(vcardText: string, sourceFile: string): Contact[]
     let website: string | undefined;
     let birthday: string | undefined;
     let notes: string | undefined;
+    let photoUrl: string | undefined;
+    let photoBase64: string | undefined;
     const categories: string[] = [];
     const emails: ContactEmail[] = [];
     const phones: ContactPhone[] = [];
@@ -308,6 +283,19 @@ export function parseVCardText(vcardText: string, sourceFile: string): Contact[]
               .filter(Boolean),
           );
           break;
+        case 'PHOTO': {
+          const val = rawValue.trim();
+          if (/^https?:\/\//i.test(val) || params.includes('VALUE=URI')) {
+            photoUrl = val;
+          } else if (val.startsWith('data:image/')) {
+            photoBase64 = val;
+          } else if (params.includes('ENCODING=B') || params.includes('BASE64')) {
+            const typeMatch = params.match(/TYPE=([A-Z0-9]+)/);
+            const mimeSub = (typeMatch?.[1] || 'jpeg').toLowerCase();
+            photoBase64 = `data:image/${mimeSub};base64,${val.replace(/\s+/g, '')}`;
+          }
+          break;
+        }
       }
     }
 
@@ -327,11 +315,14 @@ export function parseVCardText(vcardText: string, sourceFile: string): Contact[]
             phones,
             addresses,
             website,
+            photoUrl,
+            photoBase64,
             birthday,
             notes,
             categories,
           },
           sourceFile,
+          defaultCountryCode,
         ),
       );
     }
@@ -340,7 +331,203 @@ export function parseVCardText(vcardText: string, sourceFile: string): Contact[]
   return contacts;
 }
 
-export function parseJsonText(jsonText: string, sourceFile: string): Contact[] {
+/**
+ * Parst QR-Code Payloads im MECARD-Format (z. B. "MECARD:N:Mustermann,Max;TEL:+49170123;EMAIL:max@test.de;;").
+ */
+export function parseMeCardText(
+  raw: string,
+  sourceFile: string,
+  defaultCountryCode?: string,
+): Contact[] {
+  const trimmed = raw.trim();
+  if (!/^MECARD:/i.test(trimmed)) return [];
+  const body = trimmed.replace(/^MECARD:/i, '');
+  const parts = body.split(/(?<!\\);/).filter(Boolean);
+
+  let firstName = '';
+  let lastName = '';
+  let company: string | undefined;
+  let website: string | undefined;
+  let birthday: string | undefined;
+  let notes: string | undefined;
+  const emails: ContactEmail[] = [];
+  const phones: ContactPhone[] = [];
+  const addresses: ContactAddress[] = [];
+
+  for (const part of parts) {
+    const colonIdx = part.indexOf(':');
+    if (colonIdx === -1) continue;
+    const key = part.slice(0, colonIdx).toUpperCase();
+    const val = part.slice(colonIdx + 1).replace(/\\([;:,\\])/g, '$1').trim();
+    if (!val) continue;
+
+    switch (key) {
+      case 'N': {
+        const split = splitFullName(val);
+        firstName = split.firstName;
+        lastName = split.lastName;
+        break;
+      }
+      case 'TEL':
+        phones.push({ number: val, type: 'mobile' });
+        break;
+      case 'EMAIL':
+        emails.push({ address: val });
+        break;
+      case 'ORG':
+        company = val;
+        break;
+      case 'URL':
+        website = val;
+        break;
+      case 'BDAY':
+        birthday = val;
+        break;
+      case 'NOTE':
+        notes = val;
+        break;
+      case 'ADR': {
+        const [, , street, city, state, postalCode, country] = val.split(',');
+        addresses.push({
+          type: 'business',
+          street: street?.trim(),
+          city: city?.trim(),
+          state: state?.trim(),
+          postalCode: postalCode?.trim(),
+          country: country?.trim(),
+        });
+        break;
+      }
+    }
+  }
+
+  if (!firstName && !lastName && !company && emails.length === 0 && phones.length === 0) {
+    return [];
+  }
+
+  return [
+    normalizeContact(
+      {
+        firstName,
+        lastName,
+        company,
+        emails,
+        phones,
+        addresses,
+        website,
+        birthday,
+        notes,
+      },
+      sourceFile,
+      defaultCountryCode,
+    ),
+  ];
+}
+
+/**
+ * Parst Thunderbird LDIF-Adressbücher (.ldif).
+ */
+export function parseLdifText(
+  ldifText: string,
+  sourceFile: string,
+  defaultCountryCode?: string,
+): Contact[] {
+  const unfolded = ldifText.replace(/\r\n/g, '\n').replace(/\n /g, '');
+  const records = unfolded.split(/\n{2,}/).map((r) => r.trim()).filter(Boolean);
+  const contacts: Contact[] = [];
+
+  for (const record of records) {
+    const lines = record.split('\n');
+    const attrs = new Map<string, string[]>();
+
+    for (const line of lines) {
+      if (line.startsWith('#')) continue;
+      const idx = line.indexOf(':');
+      if (idx === -1) continue;
+      const key = line.slice(0, idx).trim().toLowerCase();
+      let val = line.slice(idx + 1).trim();
+      if (val.startsWith(':')) {
+        // Base64-encoded LDIF attribute (attr:: base64)
+        const b64 = val.slice(1).trim();
+        try {
+          const bin = atob(b64);
+          const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+          val = new TextDecoder('utf-8').decode(bytes);
+        } catch {
+          val = b64;
+        }
+      }
+      const list = attrs.get(key) ?? [];
+      list.push(val);
+      attrs.set(key, list);
+    }
+
+    const first = (k: string) => attrs.get(k)?.[0];
+    const firstName = first('givenname') || '';
+    const lastName = first('sn') || '';
+    const fullName = first('cn') || first('displayname') || '';
+    const company = first('o') || first('company');
+    const department = first('ou') || first('department');
+    const jobTitle = first('title');
+
+    const emails: ContactEmail[] = [
+      ...(attrs.get('mail') ?? []),
+      ...(attrs.get('mozillasecondemail') ?? []),
+    ].map((address) => ({ address }));
+
+    const phones: ContactPhone[] = [
+      ...(attrs.get('mobile') ?? []).map((number) => ({ number, type: 'mobile' as const })),
+      ...(attrs.get('telephonenumber') ?? []).map((number) => ({
+        number,
+        type: 'business' as const,
+      })),
+      ...(attrs.get('homephone') ?? []).map((number) => ({ number, type: 'home' as const })),
+    ];
+
+    const street = first('street') || first('postaladdress');
+    const postalCode = first('postalcode');
+    const city = first('l');
+    const state = first('st');
+    const country = first('c') || first('countryname');
+    const addresses: ContactAddress[] = [];
+    if (street || postalCode || city || state || country) {
+      addresses.push({ type: 'business', street, postalCode, city, state, country });
+    }
+
+    const website = first('mozillaworkurl') || first('labeleduri') || first('url');
+    const notes = first('description');
+
+    if (firstName || lastName || fullName || company || emails.length || phones.length) {
+      contacts.push(
+        normalizeContact(
+          {
+            firstName,
+            lastName,
+            fullName,
+            company,
+            department,
+            jobTitle,
+            emails,
+            phones,
+            addresses,
+            website,
+            notes,
+          },
+          sourceFile,
+          defaultCountryCode,
+        ),
+      );
+    }
+  }
+
+  return contacts;
+}
+
+export function parseJsonText(
+  jsonText: string,
+  sourceFile: string,
+  defaultCountryCode?: string,
+): Contact[] {
   const parsed = JSON.parse(jsonText);
   const list = Array.isArray(parsed)
     ? parsed
@@ -352,24 +539,43 @@ export function parseJsonText(jsonText: string, sourceFile: string): Contact[] {
   for (const item of list) {
     if (!item || typeof item !== 'object') continue;
     if ('emails' in item || 'phones' in item || 'firstName' in item || 'lastName' in item) {
-      contacts.push(normalizeContact(item as Partial<Contact>, sourceFile));
+      contacts.push(normalizeContact(item as Partial<Contact>, sourceFile, defaultCountryCode));
     } else {
-      const c = rowObjectToContact(item as Record<string, unknown>, sourceFile);
+      const c = rowObjectToContact(item as Record<string, unknown>, sourceFile, defaultCountryCode);
       if (c) contacts.push(c);
     }
   }
   return contacts;
 }
 
+export function stripHtmlToText(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 /**
  * Lokaler Heuristik-Parser für unstrukturierten Text (z. B. E-Mail-Signaturen, Copy & Paste)
  * als schneller Offline-Fallback, wenn keine KI-API konfiguriert ist.
  */
-export function parseUnstructuredTextHeuristic(text: string, sourceFile: string): Contact[] {
+export function parseUnstructuredTextHeuristic(
+  text: string,
+  sourceFile: string,
+  defaultCountryCode?: string,
+): Contact[] {
   const normalized = text.replace(/\r\n/g, '\n').trim();
   if (!normalized) return [];
 
-  // Trenne Blöcke bei doppelten Leerzeilen oder Trennlinien (--- / ===)
   const blocks = normalized
     .split(/\n\s*(?:---+|\*\*\*+|===+)\s*\n|\n{2,}/)
     .map((b) => b.trim())
@@ -393,7 +599,6 @@ export function parseUnstructuredTextHeuristic(text: string, sourceFile: string)
       .map((l) => l.trim())
       .filter(Boolean);
 
-    // Erste sinnvolle Zeile ohne E-Mail/Telefon/URL als Name interpretieren
     const nameLine = lines.find(
       (l) =>
         !l.includes('@') &&
@@ -417,7 +622,6 @@ export function parseUnstructuredTextHeuristic(text: string, sourceFile: string)
         l.length <= 60,
     );
 
-    // Deutsche PLZ + Stadt erkennen
     const addrMatch = block.match(/\b(\d{5})\s+([A-ZÄÖÜ][a-zäöüßA-ZÄÖÜ\s-]{2,30})/);
     const streetLine = lines.find((l) => /(?:str\.|straße|strasse|weg|allee|platz|ring)\s+\d+/i.test(l));
 
@@ -457,6 +661,7 @@ export function parseUnstructuredTextHeuristic(text: string, sourceFile: string)
           website: urlMatch,
         },
         sourceFile,
+        defaultCountryCode,
       ),
     );
   }

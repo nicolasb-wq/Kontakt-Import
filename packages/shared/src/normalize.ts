@@ -27,8 +27,10 @@ export function generateId(): string {
 
 /**
  * Formatiert Telefonnummern sauber (z. B. "0049 170 / 123456" -> "+49 170 123456").
+ * Wenn `defaultCountryCode` (z. B. "+49") angegeben ist, werden führende Orts-/Mobilnullen
+ * wie "0170 123456" automatisch in "+49 170 123456" umgewandelt.
  */
-export function normalizePhone(raw: string): string {
+export function normalizePhone(raw: string, defaultCountryCode?: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
   let cleaned = trimmed.replace(/[^\d+()\s/-]/g, '');
@@ -37,6 +39,17 @@ export function normalizePhone(raw: string): string {
   }
   // Mehrfache Trennzeichen vereinheitlichen
   cleaned = cleaned.replace(/[()/]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+  if (
+    defaultCountryCode &&
+    defaultCountryCode.startsWith('+') &&
+    cleaned.startsWith('0') &&
+    !cleaned.startsWith('00') &&
+    cleaned.replace(/\D/g, '').length >= 7
+  ) {
+    cleaned = `${defaultCountryCode} ${cleaned.slice(1).trim()}`;
+  }
+
   return cleaned;
 }
 
@@ -169,9 +182,25 @@ export function validateContact(contact: Contact): string[] {
   return warnings;
 }
 
+/**
+ * Erkennt unvollständige "Junk"-Kontakte (ohne Name/Firma, ohne E-Mail/Telefon
+ * oder nur ungültige E-Mail ohne weitere Kontaktdaten).
+ */
+export function isJunkContact(contact: Contact): boolean {
+  const hasNameOrCompany = Boolean(
+    contact.firstName.trim() || contact.lastName.trim() || contact.company?.trim(),
+  );
+  if (!hasNameOrCompany) return true;
+  if (contact.emails.length === 0 && contact.phones.length === 0) return true;
+  const hasValidChannel =
+    contact.emails.some((e) => isValidEmail(e.address)) || contact.phones.length > 0;
+  return !hasValidChannel;
+}
+
 export function normalizeContact(
   partial: Partial<Contact> & { fullName?: string },
   sourceFile: string,
+  defaultCountryCode?: string,
 ): Contact {
   let title = partial.title?.trim() || undefined;
   let firstName = partial.firstName?.trim() || '';
@@ -198,7 +227,7 @@ export function normalizeContact(
   const seenPhones = new Set<string>();
   const phones: ContactPhone[] = [];
   for (const p of partial.phones ?? []) {
-    const num = normalizePhone(p.number ?? '');
+    const num = normalizePhone(p.number ?? '', defaultCountryCode);
     const key = phoneComparisonKey(num);
     if (!num || !key || seenPhones.has(key)) continue;
     seenPhones.add(key);
@@ -241,6 +270,8 @@ export function normalizeContact(
     phones,
     addresses,
     website: partial.website?.trim() || undefined,
+    photoUrl: partial.photoUrl?.trim() || undefined,
+    photoBase64: partial.photoBase64?.trim() || undefined,
     birthday: normalizeBirthday(partial.birthday),
     notes: partial.notes?.trim() || undefined,
     categories: (partial.categories ?? []).map((c) => c.trim()).filter(Boolean),
@@ -251,4 +282,15 @@ export function normalizeContact(
 
   contact.warnings = validateContact(contact);
   return contact;
+}
+
+export function reapplyCountryCode(contacts: Contact[], defaultCountryCode: string): Contact[] {
+  if (!defaultCountryCode) return contacts;
+  return contacts.map((c) => ({
+    ...c,
+    phones: c.phones.map((p) => ({
+      ...p,
+      number: normalizePhone(p.number, defaultCountryCode),
+    })),
+  }));
 }

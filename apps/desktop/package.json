@@ -9,19 +9,26 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "npm run build:renderer && npm run build:electron",
     "dev": "concurrently -k \"npm run dev:renderer\" \"npm run build:electron && wait-on http://localhost:5173 && electron .\"",
-    "package:win": "npm run build && electron-builder --win",
-    "package:mac": "npm run build && electron-builder --mac",
+    "generate:assets": "node scripts/generate-assets.mjs",
+    "package:win": "npm run generate:assets && npm run build && electron-builder --win",
+    "package:mac": "npm run generate:assets && npm run build && electron-builder --mac",
+    "package:all": "npm run generate:assets && npm run build && electron-builder --win --mac",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit"
   },
   "dependencies": {
     "@kontakt-import/shared": "*",
+    "electron-updater": "^6.3.9",
+    "jsqr": "^1.4.0",
     "lucide-react": "^0.468.0",
+    "mammoth": "^1.8.0",
+    "pdf-parse": "^1.1.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",
     "@types/node": "^22.10.2",
+    "@types/pdf-parse": "^1.1.4",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",

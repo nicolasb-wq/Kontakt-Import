@@ -4,40 +4,61 @@ import {
   CheckCircle2,
   CloudUpload,
   Download,
+  FileArchive,
+  FileSpreadsheet,
   Folder,
+  FolderPlus,
   Loader2,
   Mail,
+  Printer,
   RotateCcw,
   Sparkles,
   Tag,
 } from 'lucide-react';
-import type { Contact, OutlookFolder, SyncProgress, SyncReport } from '@kontakt-import/shared';
+import type {
+  Contact,
+  ImportHistoryEntry,
+  OutlookExistingContact,
+  OutlookFolder,
+  SyncProgress,
+  SyncReport,
+  VCardVersion,
+} from '@kontakt-import/shared';
 import { translations, type Language } from '../i18n';
 import {
   saveLocalExport,
   sendFallbackEmail,
   syncContactsToOutlook,
+  undoOutlookSync,
   type MicrosoftSession,
 } from '../services/graphClient';
 
 interface SaveStepProps {
   contacts: Contact[];
+  outlookContacts: OutlookExistingContact[];
   language: Language;
   session: MicrosoftSession | null;
   folders: OutlookFolder[];
   onLoginMicrosoft: () => Promise<void>;
   onLoginDemo: () => Promise<void>;
+  onCreateFolder: (name: string) => Promise<OutlookFolder>;
+  onSyncCompleted: (entry: ImportHistoryEntry) => void;
+  onSyncUndone: (entryId: string) => void;
   onBack: () => void;
   onStartNew: () => void;
 }
 
 export function SaveStep({
   contacts,
+  outlookContacts,
   language,
   session,
   folders,
   onLoginMicrosoft,
   onLoginDemo,
+  onCreateFolder,
+  onSyncCompleted,
+  onSyncUndone,
   onBack,
   onStartNew,
 }: SaveStepProps) {
@@ -45,16 +66,26 @@ export function SaveStep({
   const selectedContacts = contacts.filter((c) => c.selected);
 
   const [selectedFolder, setSelectedFolder] = useState<string>(folders[0]?.id || 'default');
+  const [showNewFolder, setShowNewFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
+
   const [categoriesInput, setCategoriesInput] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [progress, setProgress] = useState<SyncProgress | null>(null);
   const [report, setReport] = useState<SyncReport | null>(null);
+  const [lastEntry, setLastEntry] = useState<ImportHistoryEntry | null>(null);
+  const [isUndoing, setIsUndoing] = useState(false);
 
-  // Fallback Email & Export State
+  // Fallback Email & Export Options
   const [emailTo, setEmailTo] = useState('');
   const [sendingEmail, setSendingEmail] = useState(false);
   const [emailFeedback, setEmailFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [vCardVersion, setVCardVersion] = useState<VCardVersion>('3.0');
+  const [zipNaming, setZipNaming] = useState<'fullname' | 'lastname_first' | 'company_name'>(
+    'fullname',
+  );
 
   const handleMicrosoftLogin = async () => {
     setAuthError(null);
@@ -65,10 +96,27 @@ export function SaveStep({
     }
   };
 
+  const handleCreateFolder = async () => {
+    if (!newFolderName.trim()) return;
+    setCreatingFolder(true);
+    setAuthError(null);
+    try {
+      const created = await onCreateFolder(newFolderName.trim());
+      setSelectedFolder(created.id);
+      setNewFolderName('');
+      setShowNewFolder(false);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreatingFolder(false);
+    }
+  };
+
   const handleSyncAll = async () => {
     if (!session) return;
     setIsSyncing(true);
     setReport(null);
+    setLastEntry(null);
     setAuthError(null);
 
     const extraCategories = categoriesInput
@@ -76,19 +124,40 @@ export function SaveStep({
       .map((c) => c.trim())
       .filter(Boolean);
 
+    const folderName =
+      folders.find((f) => f.id === selectedFolder)?.displayName || 'Kontakte';
+
     try {
-      const result = await syncContactsToOutlook({
+      const { report: resReport, historyEntry } = await syncContactsToOutlook({
         session,
         contacts: selectedContacts,
+        outlookContacts,
         folderId: selectedFolder,
+        folderName,
         extraCategories,
         onProgress: setProgress,
       });
-      setReport(result);
+      setReport(resReport);
+      setLastEntry(historyEntry);
+      onSyncCompleted(historyEntry);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsSyncing(false);
+    }
+  };
+
+  const handleUndoLast = async () => {
+    if (!session || !lastEntry || lastEntry.undone) return;
+    setIsUndoing(true);
+    try {
+      await undoOutlookSync(session, lastEntry);
+      setLastEntry({ ...lastEntry, undone: true });
+      onSyncUndone(lastEntry.id);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsUndoing(false);
     }
   };
 
@@ -176,10 +245,20 @@ export function SaveStep({
             {/* Folder & Category Options */}
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400">
-                  <Folder className="h-3.5 w-3.5" />
-                  {t.folderLabel}
-                </label>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400">
+                    <Folder className="h-3.5 w-3.5" />
+                    {t.folderLabel}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewFolder((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0078d4] hover:underline dark:text-[#4cc2ff]"
+                  >
+                    <FolderPlus className="h-3 w-3" />
+                    {t.newFolderButton}
+                  </button>
+                </div>
                 <select
                   value={selectedFolder}
                   onChange={(e) => setSelectedFolder(e.target.value)}
@@ -191,6 +270,25 @@ export function SaveStep({
                     </option>
                   ))}
                 </select>
+
+                {showNewFolder && (
+                  <div className="mt-2 flex gap-2">
+                    <input
+                      value={newFolderName}
+                      onChange={(e) => setNewFolderName(e.target.value)}
+                      placeholder={t.newFolderPlaceholder}
+                      className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      disabled={creatingFolder || !newFolderName.trim()}
+                      onClick={handleCreateFolder}
+                      className="rounded-lg bg-[#0078d4] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40 dark:bg-[#4cc2ff] dark:text-slate-950"
+                    >
+                      {creatingFolder ? '...' : t.newFolderCreate}
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -228,13 +326,37 @@ export function SaveStep({
               </div>
             )}
 
-            {/* Report */}
+            {/* Report + 1-Click Undo */}
             {report && (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/40">
-                <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900 dark:text-emerald-200">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                  {t.reportTitle}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900 dark:text-emerald-200">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                    {t.reportTitle}
+                  </div>
+                  {lastEntry && !lastEntry.undone && (
+                    <button
+                      type="button"
+                      disabled={isUndoing}
+                      onClick={handleUndoLast}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-50 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-300"
+                    >
+                      {isUndoing ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      )}
+                      {isUndoing ? t.undoing : t.undoButton}
+                    </button>
+                  )}
                 </div>
+
+                {lastEntry?.undone && (
+                  <p className="mt-2 text-xs font-medium text-amber-800 dark:text-amber-300">
+                    ✓ {t.undoneBadge}
+                  </p>
+                )}
+
                 <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
                   <div className="rounded-lg bg-white/80 px-3 py-2 text-center dark:bg-slate-900/60">
                     <div className="text-lg font-bold text-emerald-700 dark:text-emerald-400">
@@ -303,7 +425,7 @@ export function SaveStep({
         )}
       </div>
 
-      {/* Fallback Card: Email & Local Export */}
+      {/* Fallback & Extended Export Center */}
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]">
         <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
           {t.fallbackTitle}
@@ -345,12 +467,50 @@ export function SaveStep({
           </p>
         )}
 
-        <div className="mt-4 flex flex-wrap gap-2.5 border-t border-slate-100 pt-4 dark:border-slate-800">
+        {/* vCard Version & ZIP Naming Controls */}
+        <div className="mt-5 flex flex-wrap items-center gap-4 border-t border-slate-100 pt-4 text-xs dark:border-slate-800">
+          <div className="flex items-center gap-2">
+            <span className="font-medium text-slate-600 dark:text-slate-400">
+              {t.vcardVersionLabel}
+            </span>
+            <select
+              value={vCardVersion}
+              onChange={(e) => setVCardVersion(e.target.value as VCardVersion)}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              <option value="3.0">vCard 3.0 (Standard)</option>
+              <option value="4.0">vCard 4.0 (Modern / CRM)</option>
+              <option value="2.1">vCard 2.1 (Legacy)</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="font-medium text-slate-600 dark:text-slate-400">
+              {t.zipNamingLabel}
+            </span>
+            <select
+              value={zipNaming}
+              onChange={(e) =>
+                setZipNaming(
+                  e.target.value as 'fullname' | 'lastname_first' | 'company_name',
+                )
+              }
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              <option value="fullname">{t.zipNamingFull}</option>
+              <option value="lastname_first">{t.zipNamingLastFirst}</option>
+              <option value="company_name">{t.zipNamingCompany}</option>
+            </select>
+          </div>
+        </div>
+
+        {/* All Export Buttons */}
+        <div className="mt-3 flex flex-wrap gap-2">
           <button
             type="button"
             disabled={selectedContacts.length === 0}
-            onClick={() => saveLocalExport(selectedContacts, 'vcf')}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            onClick={() => saveLocalExport(selectedContacts, 'vcf', { vCardVersion })}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >
             <Download className="h-3.5 w-3.5" />
             {t.downloadVcf}
@@ -358,11 +518,58 @@ export function SaveStep({
           <button
             type="button"
             disabled={selectedContacts.length === 0}
+            onClick={() =>
+              saveLocalExport(selectedContacts, 'vcf-zip', { vCardVersion, zipNaming })
+            }
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          >
+            <FileArchive className="h-3.5 w-3.5" />
+            {t.downloadVcfZip}
+          </button>
+          <button
+            type="button"
+            disabled={selectedContacts.length === 0}
+            onClick={() => saveLocalExport(selectedContacts, 'xlsx')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            {t.downloadXlsx}
+          </button>
+          <button
+            type="button"
+            disabled={selectedContacts.length === 0}
             onClick={() => saveLocalExport(selectedContacts, 'csv')}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >
             <Download className="h-3.5 w-3.5" />
             {t.downloadCsv}
+          </button>
+          <button
+            type="button"
+            disabled={selectedContacts.length === 0}
+            onClick={() => saveLocalExport(selectedContacts, 'google-csv')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {t.downloadGoogleCsv}
+          </button>
+          <button
+            type="button"
+            disabled={selectedContacts.length === 0}
+            onClick={() => saveLocalExport(selectedContacts, 'ldif')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {t.downloadLdif}
+          </button>
+          <button
+            type="button"
+            disabled={selectedContacts.length === 0}
+            onClick={() => saveLocalExport(selectedContacts, 'pdf')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            {t.downloadPdf}
           </button>
         </div>
 
