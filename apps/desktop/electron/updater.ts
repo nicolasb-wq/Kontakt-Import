@@ -54,7 +54,7 @@ export interface UpdateStatusPayload {
 /**
  * Liest die aktuell installierte App-Version aus den lokalen `package.json`-Kandidaten.
  * Wichtig, weil im Entwicklungs- und Monorepo-Modus `app.getVersion()` oft nur die Electron-Version liefert.
- * @returns Installierte Versionszeichenkette (Fallback auf `app.getVersion()` bzw. `'1.2.3'`).
+ * @returns Installierte Versionszeichenkette (Fallback auf `app.getVersion()` bzw. `'1.2.4'`).
  */
 export function getInstalledVersion(): string {
   const candidates = [
@@ -74,7 +74,7 @@ export function getInstalledVersion(): string {
       // Nächsten Pfadkandidaten als Fallback testen, falls Lesen oder JSON-Parsing fehlschlägt
     }
   }
-  return app.getVersion() || '1.2.3';
+  return app.getVersion() || '1.2.4';
 }
 
 /**
@@ -344,35 +344,90 @@ export async function installGitHubUpdate(
     KI_CLEANUP_DIR: updateDir,
   };
 
-  // Abgekoppelten (detached) Kindprozess starten, damit die laufende App sich beenden und gesperrte Dateien freigeben kann
-  const child = isWin
-    ? spawn(
-        'powershell.exe',
-        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', tempScript],
-        {
-          cwd: os.tmpdir(),
-          env: childEnv,
-          detached: true,
-          windowsHide: true,
-          shell: false,
-          stdio: 'ignore',
-        },
-      )
-    : spawn('/bin/bash', [tempScript], {
+  /**
+   * Startet den entkoppelten Updater-Kindprozess und wartet kurz auf das `'spawn'`- bzw. `'error'`-Ereignis,
+   * damit Startfehler wie `EACCES` (blockierte `powershell.exe`) sauber abgefangen werden können,
+   * bevor die laufende App beendet wird.
+   * @param command Auszuführende Shell/Binary (z. B. `powershell.exe`, `pwsh.exe` oder `/bin/bash`).
+   * @param args Kommandozeilen-Argumente für den Kindprozess.
+   * @param env Umgebungsvariablen für das Update-Skript.
+   */
+  const spawnDetachedChecked = (
+    command: string,
+    args: string[],
+    env: NodeJS.ProcessEnv,
+  ): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const child = spawn(command, args, {
         cwd: os.tmpdir(),
-        env: childEnv,
+        env,
         detached: true,
+        windowsHide: true,
         shell: false,
         stdio: 'ignore',
       });
+      // Nach erfolgreichem Prozessstart etwaige spätere Fehler abfangen, entkoppeln und auflösen
+      child.once('spawn', () => {
+        child.on('error', () => {
+          // Entkoppelte Fehler nach dem Start dürfen den Elternprozess kurz vor dem Beenden nicht mehr stören
+        });
+        child.unref();
+        resolve();
+      });
+      // Startfehler wie ENOENT oder EACCES direkt an den Aufrufer zurückgeben
+      child.once('error', (err) => {
+        reject(err);
+      });
+    });
 
-  child.unref();
+  // Abgekoppelten (detached) Kindprozess starten und Startfehler vor app.exit(0) abfangen
+  try {
+    // Unter Windows primär powershell.exe nutzen und bei Blockierung/Fehlen auf pwsh.exe ausweichen
+    if (isWin) {
+      const winArgs = [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-WindowStyle',
+        'Hidden',
+        '-File',
+        tempScript,
+      ];
+      try {
+        await spawnDetachedChecked('powershell.exe', winArgs, childEnv);
+      } catch {
+        // Fallback auf PowerShell 7 (`pwsh.exe`), falls `powershell.exe` durch Sicherheitsrichtlinien blockiert ist
+        await spawnDetachedChecked('pwsh.exe', winArgs, childEnv);
+      }
+    } else {
+      await spawnDetachedChecked('/bin/bash', [tempScript], childEnv);
+    }
+  } catch (err) {
+    // Bei fehlgeschlagenem Prozessstart den temporären Update-Ordner sofort wieder aufräumen
+    try {
+      fs.rmSync(updateDir, { recursive: true, force: true });
+    } catch {
+      // Aufräumfehler nach bereits fehlgeschlagenem Start ignorieren
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    const manualCmd = isWin
+      ? 'irm https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main/install.ps1 | iex'
+      : 'curl -fsSL https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main/install.sh | bash';
+    const msg =
+      `Der Hintergrund-Updater konnte nicht gestartet werden (${detail}). ` +
+      `Bitte führe die Aktualisierung manuell aus: ${manualCmd}`;
+    emit({
+      status: 'error',
+      currentVersion,
+      message: msg,
+    });
+    return { started: false, message: msg };
+  }
 
-  // Laufende Instanz nach kurzer Status-Auslieferung sauber beenden, damit Dateisperren (z. B. unter Windows) freigegeben werden
+  // Laufende Instanz erst nach bestätigtem Kindprozess-Start und kurzer Status-Auslieferung beenden
   setTimeout(() => {
     app.exit(0);
   }, 500);
 
   return { started: true };
 }
-

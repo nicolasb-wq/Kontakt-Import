@@ -1,6 +1,6 @@
 # Kontakt-Import
 
-**Kontakt-Import** liest Kontakte aus beliebigen Dateien (Excel, CSV, vCard, Thunderbird LDIF, PDF, Word, E-Mail-Signaturen, QR-Codes, Visitenkarten) ein, bereinigt und sortiert sie und speichert sie in **einem Klick direkt in Microsoft Outlook** — ganz ohne Outlook-Import-Assistenten.
+**Kontakt-Import** liest Kontakte aus beliebigen Dateien (Excel, CSV, Access-Datenbanken (`.accdb`/`.mdb`), vCard, Thunderbird LDIF, PDF, Word, Outlook-E-Mails, QR-Codes, Visitenkarten) ein, bereinigt und sortiert sie und speichert sie in **einem Klick direkt in Microsoft Outlook** — ganz ohne Outlook-Import-Assistenten.
 
 ---
 
@@ -8,11 +8,13 @@
 
 **Keine Vorkenntnisse und keine vorab installierte Software nötig** — Node.js 22 LTS, alle Abhängigkeiten, die Desktop-Runtime sowie künftige Updates werden **vollautomatisch** eingerichtet und aktualisiert (kein Git, keine Admin-Rechte und keine PowerShell-Skriptfreigabe nötig).
 
-### Windows (PowerShell, Eingabeaufforderung oder `Win + R`)
+### Windows (PowerShell)
 
 ```powershell
-powershell -nop -ep Bypass -c "irm https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main/install.ps1 | iex"
+irm https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main/install.ps1 | iex
 ```
+
+*(In der Eingabeaufforderung `cmd` oder über `Win + R`: `powershell -c "irm https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main/install.ps1 | iex"`)*
 
 ### macOS & Linux (Terminal)
 

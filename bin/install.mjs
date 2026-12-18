@@ -36,13 +36,15 @@ const pkgRoot = path.resolve(__dirname, '..');
  * Parst die übergebenen Kommandozeilen-Parameter für den Installer-Durchlauf.
  *
  * @param {string[]} argv Argumentliste ohne Node- und Skriptpfad (`process.argv.slice(2)`).
- * @returns {{ desktopShortcut: 'yes' | 'no' | 'keep' | null, noLaunch: boolean, installDir: string | null }}
- *          Strukturierte Installationsoptionen; `keep` verhindert beim Auto-Update das Wiederanlegen gelöschter Icons.
+ * @returns {{ desktopShortcut: 'yes' | 'no' | 'keep' | null, noLaunch: boolean, skipWinShortcuts: boolean, installDir: string | null }}
+ *          Strukturierte Installationsoptionen; `keep` verhindert beim Auto-Update das Wiederanlegen gelöschter Icons,
+ *          `skipWinShortcuts` überlässt Schritt [4/4] unter Windows dem bereits laufenden `install.ps1`.
  */
 function parseArgs(argv) {
   const opts = {
     desktopShortcut: /** @type {'yes' | 'no' | 'keep' | null} */ (null),
     noLaunch: false,
+    skipWinShortcuts: false,
     installDir: /** @type {string | null} */ (null),
   };
 
@@ -51,6 +53,9 @@ function parseArgs(argv) {
     // Prüfen, ob der automatische App-Start am Ende der Installation unterdrückt werden soll
     if (arg === '--no-launch') {
       opts.noLaunch = true;
+    } else if (arg === '--skip-win-shortcuts') {
+      // Wenn install.ps1 selbst läuft, werden Verknüpfungen und App-Start prozessintern ohne Kind-powershell.exe erledigt
+      opts.skipWinShortcuts = true;
     } else if (arg.startsWith('--desktop-shortcut=')) {
       const val = arg.split('=')[1]?.trim().toLowerCase();
       // Deutsche und englische Bejahungen einheitlich auf 'yes' abbilden
@@ -433,26 +438,55 @@ async function downloadElectronBinaryDirectly(electronDir) {
 
     // Plattformgerecht entpacken, damit Dateirechte und macOS-App-Symlinks intakt bleiben
     if (process.platform === 'win32') {
-      const ex = spawnSync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-NonInteractive',
-          '-WindowStyle',
-          'Hidden',
-          '-Command',
-          'Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:KI_ZIP, $env:KI_DEST)',
-        ],
-        {
-          env: { ...buildCleanEnv(), KI_ZIP: tempZip, KI_DEST: distDir },
+      const absDistDir = path.resolve(distDir);
+      let extracted = false;
+      const req = createRequire(path.join(electronDir, 'package.json'));
+
+      // 1. Primär reines Node.js (`extract-zip`, direkte Abhängigkeit von electron) nutzen — 0 powershell.exe-Aufrufe
+      try {
+        const extractZip = req('extract-zip');
+        await extractZip(tempZip, { dir: absDistDir });
+        extracted = true;
+      } catch (err) {
+        console.warn(
+          '[Kontakt-Import] Hinweis: Node-Entpacken fehlgeschlagen, versuche Windows tar.exe:',
+          err instanceof Error ? err.message : err,
+        );
+      }
+
+      // 2. Fallback 1: Windows-Bordmittel `tar.exe` (ab Windows 10 1803 / Windows 11 enthalten) ohne PowerShell
+      if (!extracted) {
+        const tarEx = spawnSync('tar.exe', ['-xf', tempZip, '-C', absDistDir], {
           stdio: ['ignore', 'pipe', 'pipe'],
-        },
-      );
-      // Entpackfehler unter Windows inklusive PowerShell-Fehlermeldung melden
-      if (ex.status !== 0) {
-        throw new Error(`Entpacken von ${zipName} fehlgeschlagen: ${String(ex.stderr || ex.stdout || '')}`);
+        });
+        // Erfolg nur akzeptieren, wenn tar.exe ohne Startfehler und mit Exit-Code 0 beendet wurde
+        if (!tarEx.error && tarEx.status === 0) {
+          extracted = true;
+        }
+      }
+
+      // 3. Fallback 2: PowerShell-ZipFile ohne `-ExecutionPolicy Bypass` (nur nötig, falls beide oberen Wege scheitern)
+      if (!extracted) {
+        const ex = spawnSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-WindowStyle',
+            'Hidden',
+            '-Command',
+            'Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:KI_ZIP, $env:KI_DEST)',
+          ],
+          {
+            env: { ...buildCleanEnv(), KI_ZIP: tempZip, KI_DEST: absDistDir },
+            stdio: ['ignore', 'pipe', 'pipe'],
+          },
+        );
+        // Entpackfehler unter Windows inklusive Start- oder PowerShell-Fehlermeldung melden
+        if (ex.error || ex.status !== 0) {
+          const detail = ex.error ? ex.error.message : String(ex.stderr || ex.stdout || '');
+          throw new Error(`Entpacken von ${zipName} fehlgeschlagen: ${detail}`);
+        }
       }
     } else if (process.platform === 'darwin') {
       const ex = spawnSync('ditto', ['-xk', tempZip, distDir], { stdio: 'inherit' });
@@ -462,11 +496,11 @@ async function downloadElectronBinaryDirectly(electronDir) {
       }
     } else {
       const ex = spawnSync('unzip', ['-oq', tempZip, '-d', distDir], { stdio: 'inherit' });
-      // Falls `unzip` auf minimalen Linux-Systemen fehlt, auf das Node-Paket `extract-zip` ausweichen
+      // Falls `unzip` auf minimalen Linux-Systemen fehlt, auf das relativ zu electron aufgelöste `extract-zip` ausweichen
       if (ex.error || ex.status !== 0) {
-        const req = createRequire(import.meta.url);
+        const req = createRequire(path.join(electronDir, 'package.json'));
         const extractZip = req('extract-zip');
-        await extractZip(tempZip, { dir: distDir });
+        await extractZip(tempZip, { dir: path.resolve(distDir) });
       }
     }
 
@@ -613,23 +647,25 @@ function createDesktopShortcut(installDir, electronBin, pkgVersion, mode) {
     ].join('; ');
 
     // Parameter über Umgebungsvariablen übergeben, um PowerShell-Injection/Quoting-Fehler mit Pfaden auszuschließen
-    const res = spawnSync(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript],
-      {
-        env: {
-          ...process.env,
-          KI_TARGET: electronBin,
-          KI_ARGS: `"${desktopAppDir}"`,
-          KI_WORKDIR: desktopAppDir,
-          KI_ICON: icoPath,
-          KI_SHORTCUT_MODE: mode,
-        },
-        stdio: ['ignore', 'pipe', 'pipe'],
+    const psArgs = ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript];
+    const psOptions = {
+      env: {
+        ...process.env,
+        KI_TARGET: electronBin,
+        KI_ARGS: `"${desktopAppDir}"`,
+        KI_WORKDIR: desktopAppDir,
+        KI_ICON: icoPath,
+        KI_SHORTCUT_MODE: mode,
       },
-    );
+      stdio: /** @type {['ignore', 'pipe', 'pipe']} */ (['ignore', 'pipe', 'pipe']),
+    };
+    let res = spawnSync('powershell.exe', psArgs, psOptions);
+    // Falls powershell.exe blockiert oder nicht verfügbar ist, PowerShell 7 (`pwsh.exe`) als Fallback versuchen
+    if (res.error || res.status !== 0) {
+      res = spawnSync('pwsh.exe', psArgs, psOptions);
+    }
     // Fehlgeschlagene Shortcut-Erstellung lediglich als Warnung protokollieren, nicht als Installationsabbruch
-    if (res.status !== 0) {
+    if (res.error || res.status !== 0) {
       console.warn('Hinweis: Verknüpfung konnte nicht automatisch erstellt werden.');
       return false;
     }
@@ -731,7 +767,7 @@ async function main() {
     console.error(
       `Node.js 20+ wird benötigt (gefunden: v${process.versions.node}).\n` +
         'Nutze den automatischen Installer ohne Voraussetzungen:\n' +
-        '  Windows: powershell -nop -ep Bypass -c "irm https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main/install.ps1 | iex"\n' +
+        '  Windows (PowerShell): irm https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main/install.ps1 | iex\n' +
         '  macOS/Linux: curl -fsSL https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main/install.sh | bash',
     );
     process.exit(1);
@@ -739,7 +775,7 @@ async function main() {
 
   const opts = parseArgs(process.argv.slice(2));
   const installDir = opts.installDir || getDefaultInstallDir();
-  let pkgVersion = '1.2.3';
+  let pkgVersion = '1.2.4';
   // Aktuelle App-Version für Banner und macOS-Info.plist aus package.json lesen
   try {
     const rawPkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'));
@@ -773,6 +809,11 @@ async function main() {
   console.log('[3/4] Prüfe Desktop-Runtime & baue Anwendung...');
   const electronBin = await resolveElectronBinary(installDir);
   runNpmOrThrow(['run', 'build'], installDir);
+
+  // Wenn `install.ps1` diesen Installer aufruft, übernimmt PowerShell Schritt [4/4] direkt prozessintern ohne Kind-powershell.exe
+  if (process.platform === 'win32' && opts.skipWinShortcuts) {
+    return;
+  }
 
   console.log('[4/4] Schließe Einrichtung ab...');
   const createdDesktop = createDesktopShortcut(installDir, electronBin, pkgVersion, shortcutMode);

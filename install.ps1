@@ -7,7 +7,10 @@
 # - Beim Selbst-Update uebergibt `updater.ts` Umgebungsvariablen (`KI_INSTALL_DIR`,
 #   `KI_DESKTOP_SHORTCUT=keep`, `KI_NO_LAUNCH`, `KI_WAIT_PID`, `KI_SELF_DELETE`, `KI_CLEANUP_DIR`).
 # - Nach Vorbereitung einer verifizierten Node.js-20+-Runtime und Entpacken des GitHub-Archivs
-#   delegiert dieses Skript Build, Electron-Pruefung, Verknuepfungen und App-Start an `bin/install.mjs`.
+#   delegiert dieses Skript Kopieren, npm install, Electron-Pruefung und Build an `bin/install.mjs`
+#   (`--skip-win-shortcuts`). Schritt [4/4] (Startmenue-/Desktop-Verknuepfungen per COM `WScript.Shell`
+#   sowie der App-Start) laeuft direkt prozessintern in `install.ps1`, damit unter Windows kein einziger
+#   Kindprozess `powershell.exe` gestartet werden muss (vermeidet AV-/ASR-Fehler "Zugriff verweigert").
 #
 # WICHTIG:
 # - Diese Datei muss zwingend 100% reines ASCII ohne UTF-8-BOM bleiben (nur ae/oe/ue/ss und - nutzen).
@@ -357,6 +360,101 @@ function Ask-DesktopShortcut() {
   }
 }
 
+#
+# Ermittelt den absoluten Pfad zur installierten Electron-Programmdatei (`electron.exe`).
+# Prueft sowohl das Root-Workspace-Hoisting (`node_modules\electron`) als auch die lokale
+# Ablage unter `apps\desktop\node_modules\electron` inklusive `path.txt` und Fallback `dist\electron.exe`.
+# Parameter: $targetInstallDir - Installationszielordner.
+# Rueckgabe: Absoluter Pfad zu `electron.exe`.
+#
+function Resolve-ElectronExe([string]$targetInstallDir) {
+  $candidates = @(
+    (Join-Path $targetInstallDir "node_modules\electron"),
+    (Join-Path $targetInstallDir "apps\desktop\node_modules\electron")
+  )
+  # Beide moeglichen Installationsorte von electron durchsuchen
+  foreach ($electronDir in $candidates) {
+    # Zuerst pruefen, ob das Paket-Verzeichnis ueberhaupt existiert
+    if (-not (Test-Path -LiteralPath $electronDir -PathType Container)) { continue }
+    $pathTxt = Join-Path $electronDir "path.txt"
+    # Bevorzugt den in path.txt hinterlegten relativen Binary-Pfad auswerten
+    if (Test-Path -LiteralPath $pathTxt -PathType Leaf) {
+      $rel = (Get-Content -LiteralPath $pathTxt -Raw -ErrorAction SilentlyContinue)
+      # Nur nicht-leere Pfadangaben gegen das dist-Verzeichnis aufloesen
+      if (-not [string]::IsNullOrWhiteSpace($rel)) {
+        $relWin = $rel.Trim().Replace("/", "\")
+        $full = Join-Path (Join-Path $electronDir "dist") $relWin
+        # Ersten physisch vorhandenen Treffer direkt zurueckgeben
+        if (Test-Path -LiteralPath $full -PathType Leaf) {
+          return $full
+        }
+      }
+    }
+    $fallback = Join-Path $electronDir "dist\electron.exe"
+    # Fallback auf den Standardpfad dist\electron.exe, falls path.txt fehlt oder veraltet ist
+    if (Test-Path -LiteralPath $fallback -PathType Leaf) {
+      return $fallback
+    }
+  }
+  throw "Electron-Binary (electron.exe) wurde im Installationsordner nicht gefunden."
+}
+
+#
+# Erstellt bzw. aktualisiert die Windows-Verknuepfungen im Startmenue und optional auf dem Desktop
+# direkt prozessintern ueber `WScript.Shell` COM. Dadurch muss kein Kindprozess `powershell.exe`
+# gestartet werden, was AV-/ASR-Blockierungen ("Zugriff verweigert") zuverlaessig verhindert.
+# Parameter:
+#   $targetInstallDir - Installationszielordner
+#   $electronExe      - Absoluter Pfad zu `electron.exe`
+#   $shortcutMode     - `"yes"`, `"no"` oder `"keep"` (nur bestehende Desktop-Icons aktualisieren)
+# Rueckgabe: `$true`, wenn der Desktop-Button erstellt oder aktualisiert wurde, sonst `$false`.
+#
+function Set-WindowsShortcuts([string]$targetInstallDir, [string]$electronExe, [string]$shortcutMode) {
+  $desktopAppDir = Join-Path $targetInstallDir "apps\desktop"
+  $icoPath = Join-Path $desktopAppDir "build\icon.ico"
+  # COM-Aufruf absichern, damit Verknuepfungsfehler niemals die gesamte Installation abbrechen
+  try {
+    $shell = New-Object -ComObject WScript.Shell
+    $programs = [Environment]::GetFolderPath("Programs")
+    # Startmenue-Verknuepfung stets anlegen bzw. aktualisieren, wenn der Pfad ermittelbar ist
+    if (-not [string]::IsNullOrWhiteSpace($programs)) {
+      $startLnk = Join-Path $programs "Kontakt-Import.lnk"
+      $scStart = $shell.CreateShortcut($startLnk)
+      $scStart.TargetPath = $electronExe
+      $scStart.Arguments = "`"$desktopAppDir`""
+      $scStart.WorkingDirectory = $desktopAppDir
+      $scStart.Description = "Kontakt-Import - Outlook Kontakte in einem Klick"
+      # Icon nur setzen, wenn die .ico-Datei im Desktop-Ordner vorhanden ist
+      if (Test-Path -LiteralPath $icoPath -PathType Leaf) { $scStart.IconLocation = $icoPath }
+      $scStart.Save()
+    }
+
+    $desktop = [Environment]::GetFolderPath("Desktop")
+    # Ohne gueltigen Desktop-Pfad kann kein Desktop-Button erstellt werden
+    if ([string]::IsNullOrWhiteSpace($desktop)) {
+      return $false
+    }
+    $lnkPath = Join-Path $desktop "Kontakt-Import.lnk"
+    $shouldDesktop = ($shortcutMode -eq "yes") -or (($shortcutMode -eq "keep") -and (Test-Path -LiteralPath $lnkPath))
+    # Desktop-Verknuepfung nur bei explizitem Wunsch ('yes') oder bestehendem Symbol ('keep') schreiben
+    if ($shouldDesktop) {
+      $scDesktop = $shell.CreateShortcut($lnkPath)
+      $scDesktop.TargetPath = $electronExe
+      $scDesktop.Arguments = "`"$desktopAppDir`""
+      $scDesktop.WorkingDirectory = $desktopAppDir
+      $scDesktop.Description = "Kontakt-Import - Outlook Kontakte in einem Klick"
+      # Eigenes Anwendungsicon hinterlegen, sofern vorhanden
+      if (Test-Path -LiteralPath $icoPath -PathType Leaf) { $scDesktop.IconLocation = $icoPath }
+      $scDesktop.Save()
+      return $true
+    }
+    return $false
+  } catch {
+    Write-Info "Hinweis: Verkn${ue}pfung konnte nicht automatisch erstellt werden: $($_.Exception.Message)"
+    return $false
+  }
+}
+
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("kontakt-import-setup-" + [guid]::NewGuid().ToString("N"))
 
 # Hauptablauf in try/catch/finally kapseln, damit Temp-Dateien bei jedem Ausgang aufgeraeumt werden
@@ -406,7 +504,8 @@ try {
   $installMjs = Join-Path $sourceDir.FullName "bin\install.mjs"
   $mjsArgs = @(
     "--desktop-shortcut=$effectiveShortcut",
-    "--install-dir=$InstallDir"
+    "--install-dir=$InstallDir",
+    "--skip-win-shortcuts"
   )
   # Optionale Flag-Weitergabe, um den automatischen Start der Desktop-App zu unterdruecken
   if ($effectiveNoLaunch) {
@@ -424,6 +523,28 @@ try {
   if ($LASTEXITCODE -ne 0) {
     throw "Die Installation wurde mit Fehlercode $LASTEXITCODE beendet."
   }
+
+  # Schritt [4/4] direkt im laufenden PowerShell-Prozess erledigen (0 Kind-powershell.exe-Aufrufe)
+  Write-Host "[4/4] Schlie${sz}e Einrichtung ab..."
+  $electronExe = Resolve-ElectronExe $InstallDir
+  $createdDesktop = Set-WindowsShortcuts $InstallDir $electronExe $effectiveShortcut
+  # Status der Desktop-Verknuepfung passend zur Benutzerentscheidung protokollieren
+  if ($createdDesktop) {
+    Write-Host "[OK] Desktop-Button 'Kontakt-Import' erstellt."
+  } elseif ($effectiveShortcut -eq "no") {
+    Write-Host "- Kein Desktop-Button erstellt."
+  }
+
+  # Anwendung direkt starten, sofern NoLaunch nicht gesetzt wurde
+  if (-not $effectiveNoLaunch) {
+    $desktopAppDir = Join-Path $InstallDir "apps\desktop"
+    Write-Host "[OK] Starte Kontakt-Import..."
+    Start-Process -FilePath $electronExe -ArgumentList "`"$desktopAppDir`"" -WorkingDirectory $desktopAppDir
+  }
+
+  Write-Host ""
+  Write-Host "Fertig! Kontakt-Import ist einsatzbereit."
+  Write-Host ""
 } catch {
   # Fehler verstaendlich in Rot ausgeben und fuer aufrufende Skripte/CI weiterwerfen
   Write-Host ""
