@@ -276,6 +276,99 @@ describe('parsers (CSV, Google, vCard, MECARD QR, LDIF)', () => {
       'carla@gamma.de',
     ]);
   });
+
+  it('maps German abbreviations and splits numbered multi-person rows (Vname 1/2, geb 1/2, Beruf 1/2) into separate contacts', () => {
+    const rows = [
+      [
+        'Vname 1',
+        'Nname 1',
+        'geb 1',
+        'Beruf 1',
+        'Mob 1',
+        'Vname 2',
+        'Nname 2',
+        'geb 2',
+        'Beruf 2',
+        'Str',
+        'Hnr',
+        'PLZ',
+        'Ort',
+        'Fa',
+        'KdNr',
+      ],
+      [
+        'Thomas',
+        'Bauer',
+        '12.03.1980',
+        'Architekt',
+        '0171 111222',
+        'Sabine',
+        'Bauer',
+        '05.11.1982',
+        'Ärztin',
+        'Lindenweg',
+        '14a',
+        '80331',
+        'München',
+        'Bauer & Partner',
+        'K-4711',
+      ],
+      [
+        'Klaus',
+        'Richter',
+        '01.07.1975',
+        'Ingenieur',
+        '0172 333444',
+        '',
+        '',
+        '',
+        '',
+        'Bergstr.',
+        '9',
+        '50667',
+        'Köln',
+        'Richter GmbH',
+        'K-4712',
+      ],
+    ];
+
+    const inspection = inspectRawSheets('mandanten.accdb', [{ name: 'Mandanten', rows }], 'accdb');
+    const map = inspection.sheets[0].suggestedMapping;
+    expect(map[0]).toBe('firstName');
+    expect(map[1]).toBe('lastName');
+    expect(map[2]).toBe('birthday');
+    expect(map[3]).toBe('jobTitle');
+    expect(map[4]).toBe('mobile');
+    expect(map[5]).toBe('firstName');
+    expect(map[6]).toBe('lastName');
+    expect(map[7]).toBe('birthday');
+    expect(map[8]).toBe('jobTitle');
+    expect(map[9]).toBe('street');
+    expect(map[10]).toBe('street');
+    expect(map[11]).toBe('postalCode');
+    expect(map[12]).toBe('city');
+    expect(map[13]).toBe('company');
+    expect(map[14]).toBe('notes');
+
+    const contacts = buildContactsFromTable(rows, map, true, 'mandanten.accdb');
+    expect(contacts).toHaveLength(3);
+    expect(contacts[0].firstName).toBe('Thomas');
+    expect(contacts[0].birthday).toBe('1980-03-12');
+    expect(contacts[0].jobTitle).toBe('Architekt');
+    expect(contacts[0].addresses[0]?.street).toBe('Lindenweg 14a');
+    expect(contacts[0].company).toBe('Bauer & Partner');
+    expect(contacts[0].notes).toContain('KdNr: K-4711');
+
+    expect(contacts[1].firstName).toBe('Sabine');
+    expect(contacts[1].lastName).toBe('Bauer');
+    expect(contacts[1].birthday).toBe('1982-11-05');
+    expect(contacts[1].jobTitle).toBe('Ärztin');
+    expect(contacts[1].addresses[0]?.street).toBe('Lindenweg 14a');
+    expect(contacts[1].company).toBe('Bauer & Partner');
+
+    expect(contacts[2].firstName).toBe('Klaus');
+    expect(contacts[2].addresses[0]?.street).toBe('Bergstr. 9');
+  });
 });
 
 describe('smart-merge, deduplication, grouping, and exporters', () => {

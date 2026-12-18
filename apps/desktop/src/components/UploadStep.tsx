@@ -6,7 +6,6 @@ import {
   Download,
   FileSpreadsheet,
   FolderOpen,
-  Inbox,
   KeyRound,
   Loader2,
   Play,
@@ -34,7 +33,6 @@ interface SourceSummary {
 interface UploadStepProps {
   language: Language;
   isProcessing: boolean;
-  isScanningMailbox: boolean;
   contactCount: number;
   sources: SourceSummary[];
   notices: string[];
@@ -48,7 +46,6 @@ interface UploadStepProps {
   onStartScan: () => Promise<void>;
   onStopScan: () => void;
   onPickFolder: () => Promise<void>;
-  onScanMailbox: () => Promise<void>;
   onPasteSubmit: (text: string) => Promise<void>;
   onLoadSamples: () => void;
   onContinue: () => void;
@@ -57,7 +54,6 @@ interface UploadStepProps {
 export function UploadStep({
   language,
   isProcessing,
-  isScanningMailbox,
   contactCount,
   sources,
   notices,
@@ -71,7 +67,6 @@ export function UploadStep({
   onStartScan,
   onStopScan,
   onPickFolder,
-  onScanMailbox,
   onPasteSubmit,
   onLoadSamples,
   onContinue,
@@ -267,7 +262,7 @@ export function UploadStep({
       </div>
 
       {/* Start / Stop Control & File Queue Panel */}
-      {(queuedFiles.length > 0 || isProcessing || isScanningMailbox) && (
+      {(queuedFiles.length > 0 || isProcessing) && (
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-[#1e222a]">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -357,7 +352,7 @@ export function UploadStep({
           )}
 
           {/* Live Scan Progress */}
-          {(isProcessing || isScanningMailbox) && (
+          {isProcessing && (
             <div className="mt-4 space-y-1.5 rounded-xl bg-slate-50 p-3 dark:bg-slate-900/60">
               <div className="flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-200">
                 <span className="flex items-center gap-2 truncate">
@@ -367,9 +362,7 @@ export function UploadStep({
                         .replace('{current}', String(scanProgress.current))
                         .replace('{total}', String(scanProgress.total))
                         .replace('{file}', scanProgress.currentFile)
-                    : isScanningMailbox
-                      ? t.mailboxScanning
-                      : t.processing}
+                    : t.processing}
                 </span>
                 {scanProgress && scanProgress.total > 0 && (
                   <span className="shrink-0 pl-2">
@@ -394,7 +387,7 @@ export function UploadStep({
           <div className="mt-4 flex flex-wrap items-center gap-3">
             <button
               type="button"
-              disabled={isProcessing || isScanningMailbox || queuedFiles.length === 0}
+              disabled={isProcessing || queuedFiles.length === 0}
               onClick={onStartScan}
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
             >
@@ -408,10 +401,10 @@ export function UploadStep({
 
             <button
               type="button"
-              disabled={!isProcessing && !isScanningMailbox}
+              disabled={!isProcessing}
               onClick={onStopScan}
               className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition-colors ${
-                isProcessing || isScanningMailbox
+                isProcessing
                   ? 'bg-red-600 text-white shadow-sm hover:bg-red-700'
                   : 'cursor-not-allowed border border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500'
               }`}
@@ -423,60 +416,29 @@ export function UploadStep({
         </div>
       )}
 
-      {/* Two-Column Secondary Options: Paste + Outlook Mailbox Scan */}
-      <div className="grid gap-4 md:grid-cols-2">
-        {/* Copy & Paste Card */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-            <ClipboardPaste className="h-4 w-4 text-[#0078d4] dark:text-[#4cc2ff]" />
-            <span>{t.pasteTitle}</span>
-          </div>
-          <textarea
-            value={pastedText}
-            onChange={(e) => setPastedText(e.target.value)}
-            rows={4}
-            placeholder={t.pastePlaceholder}
-            className="mt-3 w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0078d4] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100 dark:focus:border-[#4cc2ff]"
-          />
-          <div className="mt-3 flex justify-end">
-            <button
-              type="button"
-              disabled={isProcessing || !pastedText.trim()}
-              onClick={handlePaste}
-              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              {t.pasteButton}
-            </button>
-          </div>
+      {/* Copy & Paste Card */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]">
+        <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+          <ClipboardPaste className="h-4 w-4 text-[#0078d4] dark:text-[#4cc2ff]" />
+          <span>{t.pasteTitle}</span>
         </div>
-
-        {/* Outlook Mailbox Signature Scan */}
-        <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]">
-          <div>
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-              <Inbox className="h-4 w-4 text-[#0078d4] dark:text-[#4cc2ff]" />
-              <span>{t.mailboxTitle}</span>
-            </div>
-            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-              {t.mailboxDesc}
-            </p>
-          </div>
-          <div className="mt-4 flex justify-end">
-            <button
-              type="button"
-              disabled={isScanningMailbox || isProcessing}
-              onClick={onScanMailbox}
-              className="inline-flex items-center gap-2 rounded-lg border border-[#0078d4]/30 bg-[#0078d4]/10 px-4 py-2 text-xs font-semibold text-[#0078d4] hover:bg-[#0078d4]/15 disabled:opacity-40 dark:border-[#4cc2ff]/30 dark:bg-[#4cc2ff]/10 dark:text-[#4cc2ff]"
-            >
-              {isScanningMailbox ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Inbox className="h-3.5 w-3.5" />
-              )}
-              {isScanningMailbox ? t.mailboxScanning : t.mailboxButton}
-            </button>
-          </div>
+        <textarea
+          value={pastedText}
+          onChange={(e) => setPastedText(e.target.value)}
+          rows={4}
+          placeholder={t.pastePlaceholder}
+          className="mt-3 w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0078d4] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100 dark:focus:border-[#4cc2ff]"
+        />
+        <div className="mt-3 flex justify-end">
+          <button
+            type="button"
+            disabled={isProcessing || !pastedText.trim()}
+            onClick={handlePaste}
+            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {t.pasteButton}
+          </button>
         </div>
       </div>
 

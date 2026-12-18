@@ -11,7 +11,7 @@ import {
   type TabularInspection,
 } from '@kontakt-import/shared';
 import { ColumnMappingModal } from './components/ColumnMappingModal';
-import { Header, type WizardStep } from './components/Header';
+import { Header, type HeaderUpdateState, type WizardStep } from './components/Header';
 import { HistoryModal } from './components/HistoryModal';
 import { OutlookConnectModal } from './components/OutlookConnectModal';
 import { ReviewStep } from './components/ReviewStep';
@@ -30,8 +30,9 @@ import {
   createOutlookFolder,
   fetchExistingOutlookContacts,
   fetchOutlookFolders,
+  loginWithEmailPassword,
   loginWithMicrosoft,
-  scanOutlookMailboxSignatures,
+  type EmailPasswordCredentials,
   type MicrosoftSession,
 } from './services/graphClient';
 import { loadImportHistory, saveImportHistory } from './services/historyStore';
@@ -52,7 +53,6 @@ export function App() {
   >([]);
   const [notices, setNotices] = useState<string[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [isScanningMailbox, setIsScanningMailbox] = useState(false);
   const [defaultCountryCode, setDefaultCountryCode] = useState('');
 
   // Microsoft Outlook Session & Cache
@@ -67,7 +67,8 @@ export function App() {
   const [history, setHistory] = useState<ImportHistoryEntry[]>([]);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showConnectModal, setShowConnectModal] = useState(false);
-  const [updateState, setUpdateState] = useState<{ status: string; version?: string } | null>(null);
+  const [appVersion, setAppVersion] = useState('1.2.0');
+  const [updateState, setUpdateState] = useState<HeaderUpdateState | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -75,9 +76,12 @@ export function App() {
 
   useEffect(() => {
     loadImportHistory().then(setHistory).catch(() => {});
+    window.kontaktDesktop?.getAppVersion?.().then((v) => {
+      if (v) setAppVersion(v);
+    }).catch(() => {});
     if (window.kontaktDesktop?.onUpdateStatus) {
       return window.kontaktDesktop.onUpdateStatus((payload) => {
-        setUpdateState({ status: payload.status, version: payload.version });
+        setUpdateState(payload);
       });
     }
     return undefined;
@@ -232,9 +236,20 @@ export function App() {
     }
   };
 
-  const handleLoginMicrosoft = async (clientId?: string, tenantId?: string) => {
-    const liveSession = await loginWithMicrosoft(clientId, tenantId);
+  const handleLoginMicrosoft = async (
+    clientId?: string,
+    tenantId?: string,
+    loginHint?: string,
+  ) => {
+    const liveSession = await loginWithMicrosoft(clientId, tenantId, loginHint);
     await activateSession(liveSession);
+  };
+
+  const handleLoginEmailPassword = async (creds: EmailPasswordCredentials) => {
+    const emailSession = await loginWithEmailPassword(creds);
+    setSession(emailSession);
+    setFolders([{ id: 'default', displayName: 'E-Mail-Versand (.vcf)', isDefault: true }]);
+    setOutlookContacts([]);
   };
 
   const handleLoginLocalOutlook = async () => {
@@ -244,37 +259,29 @@ export function App() {
 
   const handleLoginDemo = async () => activateSession(createDemoSession());
 
-  const handleScanMailbox = async () => {
-    const controller = new AbortController();
-    scanAbortRef.current = controller;
-    setIsScanningMailbox(true);
+  const handleCheckUpdates = async () => {
+    if (!window.kontaktDesktop?.checkForUpdates) return;
+    setUpdateState({ status: 'checking' });
     try {
-      const activeSession = session ?? (await handleLoginDemo());
-      const scanned = await scanOutlookMailboxSignatures(
-        activeSession,
-        20,
-        defaultCountryCode,
-        controller.signal,
-      );
-      appendContacts(
-        scanned,
-        [{ name: 'Outlook-Postfach (Signaturen)', count: scanned.length, mode: 'ai' }],
-        [],
-      );
-      if (scanned.length > 0) setStep(2);
-    } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError') && !(err instanceof Error && err.name === 'AbortError')) {
-        setNotices((prev) => [
-          ...prev,
-          err instanceof Error ? err.message : String(err),
-        ]);
-      } else {
-        setNotices((prev) => [...prev, 'Postfach-Scan durch Nutzer gestoppt.']);
+      const res = await window.kontaktDesktop.checkForUpdates();
+      if (res) {
+        setUpdateState({
+          status: res.status,
+          version: res.version,
+          currentVersion: res.currentVersion,
+          message: res.message,
+        });
       }
-    } finally {
-      scanAbortRef.current = null;
-      setIsScanningMailbox(false);
+    } catch (err) {
+      setUpdateState({
+        status: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
+  };
+
+  const handleInstallUpdate = () => {
+    window.kontaktDesktop?.installUpdateNow?.();
   };
 
   const handleCheckOutlookDuplicates = async () => {
@@ -422,8 +429,10 @@ export function App() {
         }}
         historyCount={history.length}
         onOpenHistory={() => setShowHistoryModal(true)}
+        appVersion={appVersion}
         updateState={updateState}
-        onInstallUpdate={() => window.kontaktDesktop?.installUpdateNow?.()}
+        onCheckUpdates={handleCheckUpdates}
+        onInstallUpdate={handleInstallUpdate}
       />
 
       <main className="px-6 py-8">
@@ -431,7 +440,6 @@ export function App() {
           <UploadStep
             language={language}
             isProcessing={isProcessing}
-            isScanningMailbox={isScanningMailbox}
             contactCount={contacts.length}
             sources={sources}
             notices={notices}
@@ -445,7 +453,6 @@ export function App() {
             onStartScan={handleStartScan}
             onStopScan={handleStopScan}
             onPickFolder={handlePickFolder}
-            onScanMailbox={handleScanMailbox}
             onPasteSubmit={handlePasteSubmit}
             onLoadSamples={handleLoadSamples}
             onContinue={() => setStep(2)}
@@ -522,6 +529,7 @@ export function App() {
         <OutlookConnectModal
           language={language}
           onLoginMicrosoft={handleLoginMicrosoft}
+          onLoginEmailPassword={handleLoginEmailPassword}
           onLoginLocalOutlook={handleLoginLocalOutlook}
           onLoginDemo={async () => {
             await handleLoginDemo();

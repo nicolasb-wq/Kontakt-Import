@@ -10,8 +10,21 @@ export interface DesktopBridge {
   loginMicrosoft: (params: {
     clientId: string;
     tenantId?: string;
-    includeMailRead?: boolean;
+    loginHint?: string;
   }) => Promise<{ accessToken: string; expiresIn: number }>;
+  verifyEmailLogin: (params: {
+    email: string;
+    password: string;
+    smtpHost?: string;
+    smtpPort?: number;
+  }) => Promise<{ verified: boolean; host: string; port: number }>;
+  sendDirectSmtpVCard: (params: {
+    creds: { email: string; password: string; smtpHost?: string; smtpPort?: number };
+    to: string;
+    contactCount: number;
+    vcardContent: string;
+    language?: 'de' | 'en';
+  }) => Promise<{ sent: boolean; message: string }>;
   extractDocument: (params: {
     fileName: string;
     bytes: Uint8Array | number[];
@@ -58,10 +71,21 @@ export interface DesktopBridge {
   }) => Promise<{ saved: boolean; filePath?: string }>;
   loadHistory: () => Promise<ImportHistoryEntry[]>;
   saveHistory: (entries: ImportHistoryEntry[]) => Promise<{ saved: boolean }>;
-  checkForUpdates: () => Promise<{ status: string; message?: string }>;
-  installUpdateNow: () => Promise<void>;
+  getAppVersion: () => Promise<string>;
+  checkForUpdates: () => Promise<{
+    status: string;
+    currentVersion?: string;
+    version?: string;
+    message?: string;
+  }>;
+  installUpdateNow: () => Promise<{ started: boolean; message?: string }>;
   onUpdateStatus: (
-    callback: (payload: { status: string; version?: string; message?: string }) => void,
+    callback: (payload: {
+      status: string;
+      currentVersion?: string;
+      version?: string;
+      message?: string;
+    }) => void,
   ) => () => void;
 }
 

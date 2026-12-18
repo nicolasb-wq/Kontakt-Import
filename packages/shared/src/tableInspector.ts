@@ -13,75 +13,585 @@ import type {
 } from './types.js';
 
 export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]> = {
-  title: ['anrede', 'titel', 'title', 'prefix', 'salutation', 'name prefix'],
-  firstName: ['vorname', 'first name', 'firstname', 'given name', 'givenname', 'vname'],
-  middleName: ['zweitname', 'middle name', 'middlename', 'weiterer vorname', 'additional name'],
-  lastName: ['nachname', 'familienname', 'last name', 'lastname', 'surname', 'family name', 'nname'],
-  fullName: ['name', 'vollständiger name', 'full name', 'fullname', 'anzeigename', 'display name', 'kontakt', 'kontaktperson', 'file as'],
-  company: ['firma', 'firmenname', 'kundenname', 'unternehmen', 'organisation', 'company', 'organization', 'org', 'betrieb', 'organization 1 name', 'organization name', 'account name'],
-  department: ['abteilung', 'department', 'bereich', 'organization 1 department', 'organization department'],
-  jobTitle: ['position', 'beruf', 'funktion', 'rolle', 'job title', 'jobtitle', 'role', 'organization 1 title', 'organization title'],
-  email: ['e-mail', 'e mail', 'email', 'e-mail-adresse', 'e mail adresse', 'e-mail-adresse 1', 'e mail adresse 1', 'mailadresse', 'mail', 'email address', 'e-mail 1', 'e mail 1', 'email 1', 'e mail 1 value', 'email 1 value', 'primary email'],
-  email2: ['e-mail 2', 'e mail 2', 'email 2', 'e mail 2 value', 'email 2 value', 'weitere e-mail', 'weitere e mail', 'secondary email', 'private email'],
-  mobile: ['mobil', 'mobilnummer', 'handy', 'handynummer', 'mobiltelefon', 'mobile', 'mobile phone', 'cell', 'cell phone', 'smartphone', 'phone 1 value', 'mobile number'],
-  businessPhone: ['telefon', 'telefon geschäftlich', 'geschäftstelefon', 'geschäftlich', 'phone', 'business phone', 'work phone', 'tel', 'festnetz', 'büro', 'phone 2 value', 'direct phone', 'fax', 'telefax'],
-  homePhone: ['telefon privat', 'privattelefon', 'privat', 'home phone', 'private phone'],
-  street: ['straße', 'strasse', 'anschrift', 'hausnummer', 'adresse', 'street', 'address', 'geschäftsadresse straße', 'business street', 'home street', 'address 1 street', 'address 1 formatted', 'street address'],
-  postalCode: ['plz', 'postleitzahl', 'postal code', 'zip', 'zipcode', 'zip code', 'business postal code', 'home postal code', 'address 1 postal code'],
-  city: ['stadt', 'ort', 'wohnort', 'city', 'town', 'business city', 'home city', 'address 1 city'],
-  state: ['bundesland', 'region', 'state', 'province', 'business state', 'address 1 region'],
-  country: ['land', 'staat', 'country', 'country/region', 'business country', 'address 1 country'],
-  website: ['website', 'webseite', 'homepage', 'url', 'web', 'internet', 'web page', 'website 1 value'],
-  birthday: ['geburtstag', 'geburtsdatum', 'birthday', 'dob', 'date of birth'],
-  notes: ['notizen', 'notiz', 'bemerkung', 'bemerkungen', 'kommentar', 'notes', 'note', 'comment', 'description'],
-  categories: ['kategorie', 'kategorien', 'tags', 'gruppe', 'gruppen', 'categories', 'category', 'labels', 'group membership'],
-  photoUrl: ['photo', 'foto', 'avatar', 'photo url', 'bild', 'image url', 'bild url', 'profilbild'],
+  title: [
+    'anrede',
+    'anr',
+    'titel',
+    'tit',
+    'title',
+    'prefix',
+    'salutation',
+    'name prefix',
+  ],
+  firstName: [
+    'vorname',
+    'vname',
+    'v name',
+    'vor',
+    'vorn',
+    'vn',
+    'first name',
+    'firstname',
+    'given name',
+    'givenname',
+  ],
+  middleName: [
+    'zweitname',
+    'middle name',
+    'middlename',
+    'weiterer vorname',
+    'additional name',
+  ],
+  lastName: [
+    'nachname',
+    'nname',
+    'n name',
+    'nach',
+    'nachn',
+    'nn',
+    'famname',
+    'fam name',
+    'familienname',
+    'zuname',
+    'last name',
+    'lastname',
+    'surname',
+    'family name',
+  ],
+  fullName: [
+    'name',
+    'vollständiger name',
+    'vollstaendiger name',
+    'full name',
+    'fullname',
+    'anzeigename',
+    'display name',
+    'kontakt',
+    'kontaktperson',
+    'ansprechpartner',
+    'file as',
+  ],
+  company: [
+    'firma',
+    'fa',
+    'firmenname',
+    'kundenname',
+    'unternehmen',
+    'organisation',
+    'company',
+    'organization',
+    'org',
+    'betrieb',
+    'arbg',
+    'arbeitgeber',
+    'branche',
+    'br',
+    'organization 1 name',
+    'organization name',
+    'account name',
+  ],
+  department: [
+    'abteilung',
+    'abt',
+    'department',
+    'bereich',
+    'organization 1 department',
+    'organization department',
+  ],
+  jobTitle: [
+    'position',
+    'pos',
+    'beruf',
+    'taetigkeit',
+    'tätigkeit',
+    'funktion',
+    'rolle',
+    'job title',
+    'jobtitle',
+    'role',
+    'organization 1 title',
+    'organization title',
+  ],
+  email: [
+    'e-mail',
+    'e mail',
+    'email',
+    'e-mail-adresse',
+    'e mail adresse',
+    'e-mail-adresse 1',
+    'e mail adresse 1',
+    'mailadresse',
+    'mail',
+    'em',
+    'e m',
+    'email address',
+    'e-mail 1',
+    'e mail 1',
+    'email 1',
+    'e mail 1 value',
+    'email 1 value',
+    'primary email',
+  ],
+  email2: [
+    'e-mail 2',
+    'e mail 2',
+    'email 2',
+    'e mail 2 value',
+    'email 2 value',
+    'weitere e-mail',
+    'weitere e mail',
+    'secondary email',
+    'private email',
+  ],
+  mobile: [
+    'mob',
+    'mobil',
+    'mobilnummer',
+    'mobilnr',
+    'handy',
+    'handynr',
+    'handynummer',
+    'funk',
+    'funknummer',
+    'mobiltelefon',
+    'mobile',
+    'mobile phone',
+    'cell',
+    'cell phone',
+    'smartphone',
+    'phone 1 value',
+    'mobile number',
+  ],
+  businessPhone: [
+    'telefon',
+    'telefonnummer',
+    'telnr',
+    'tel nr',
+    'tel',
+    'fon',
+    'durchwahl',
+    'dw',
+    'geschtel',
+    'telg',
+    'tel g',
+    'tel gesch',
+    'telefon geschäftlich',
+    'telefon geschaeftlich',
+    'geschäftstelefon',
+    'geschaeftstelefon',
+    'geschäftlich',
+    'geschaeftlich',
+    'phone',
+    'business phone',
+    'work phone',
+    'festnetz',
+    'büro',
+    'buero',
+    'phone 2 value',
+    'direct phone',
+    'fax',
+    'telefax',
+  ],
+  homePhone: [
+    'privtel',
+    'telp',
+    'tel p',
+    'tel priv',
+    'telefon privat',
+    'privattelefon',
+    'privat',
+    'home phone',
+    'private phone',
+  ],
+  street: [
+    'str',
+    'straße',
+    'strasse',
+    'str hnr',
+    'hnr',
+    'hausnr',
+    'hausnummer',
+    'anschrift',
+    'adresse',
+    'street',
+    'address',
+    'geschäftsadresse straße',
+    'business street',
+    'home street',
+    'address 1 street',
+    'address 1 formatted',
+    'street address',
+  ],
+  postalCode: [
+    'plz',
+    'postl',
+    'postleitzahl',
+    'postal code',
+    'zip',
+    'zipcode',
+    'zip code',
+    'business postal code',
+    'home postal code',
+    'address 1 postal code',
+  ],
+  city: [
+    'stadt',
+    'ort',
+    'wohnort',
+    'city',
+    'town',
+    'business city',
+    'home city',
+    'address 1 city',
+  ],
+  state: [
+    'bundesland',
+    'bl',
+    'region',
+    'state',
+    'province',
+    'business state',
+    'address 1 region',
+  ],
+  country: [
+    'land',
+    'lkz',
+    'staat',
+    'country',
+    'country/region',
+    'business country',
+    'address 1 country',
+  ],
+  website: [
+    'website',
+    'webseite',
+    'homepage',
+    'hp',
+    'url',
+    'web',
+    'internet',
+    'web page',
+    'website 1 value',
+  ],
+  birthday: [
+    'geb',
+    'gebdat',
+    'geb dat',
+    'gebdatum',
+    'geb datum',
+    'geburtsdat',
+    'geburtsdatum',
+    'geburtstag',
+    'birthday',
+    'dob',
+    'date of birth',
+  ],
+  notes: [
+    'notizen',
+    'notiz',
+    'bem',
+    'bemerkung',
+    'bemerkungen',
+    'info',
+    'kommentar',
+    'kdnr',
+    'kd nr',
+    'kundennummer',
+    'kunden nr',
+    'geschl',
+    'geschlecht',
+    'alter',
+    'notes',
+    'note',
+    'comment',
+    'description',
+  ],
+  categories: [
+    'kategorie',
+    'kategorien',
+    'kat',
+    'tags',
+    'gruppe',
+    'gruppen',
+    'categories',
+    'category',
+    'labels',
+    'group membership',
+  ],
+  photoUrl: [
+    'photo',
+    'foto',
+    'avatar',
+    'photo url',
+    'bild',
+    'image url',
+    'bild url',
+    'profilbild',
+  ],
 };
 
-export function matchHeaderToField(rawHeader: string): MappableField {
-  const normalized = rawHeader
+const PERSON_CORE_FIELDS = new Set<MappableField>([
+  'firstName',
+  'lastName',
+  'fullName',
+  'title',
+  'birthday',
+  'jobTitle',
+]);
+
+export interface ParsedHeaderInfo {
+  normalizedFull: string;
+  baseHeader: string;
+  personIndex: number | null;
+}
+
+export interface TablePersonGroups {
+  isMultiPerson: boolean;
+  personIndices: number[];
+  columnPersonIndex: Record<number, number | null>;
+}
+
+/**
+ * Zerlegt Spaltennamen wie "Vname 1", "geb. 2", "Beruf_1", "Person 2 Vorname"
+ * in den normalisierten Basisnamen und optionalen Personen-Index.
+ */
+export function parseHeaderIndex(rawHeader: string): ParsedHeaderInfo {
+  const normalizedFull = rawHeader
     .trim()
     .toLowerCase()
-    .replace(/[_-]+/g, ' ')
-    .replace(/\s+/g, ' ');
+    .replace(/[._/-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 
-  if (!normalized) return 'ignore';
+  if (!normalizedFull) {
+    return { normalizedFull: '', baseHeader: '', personIndex: null };
+  }
+
+  // "person 2 vorname" / "kontakt 2 mail" / "p2 vname"
+  const prefixPerson = normalizedFull.match(/^(?:person|kontakt|partner|p)\s*(\d+)\s+(.+)$/);
+  if (prefixPerson) {
+    const idx = Number(prefixPerson[1]);
+    if (idx >= 1 && idx <= 9) {
+      return { normalizedFull, baseHeader: prefixPerson[2].trim(), personIndex: idx };
+    }
+  }
+
+  // "2 vorname" / "1 geb"
+  const leadingNum = normalizedFull.match(/^(\d+)\s+([a-zäöüß].+)$/);
+  if (leadingNum) {
+    const idx = Number(leadingNum[1]);
+    if (idx >= 1 && idx <= 9) {
+      return { normalizedFull, baseHeader: leadingNum[2].trim(), personIndex: idx };
+    }
+  }
+
+  // "vname 1", "vname1", "geb 2", "beruf 1", "tel g 2"
+  const trailingNum = normalizedFull.match(/^(.+?)\s*(\d+)$/);
+  if (trailingNum && !/^\d+$/.test(trailingNum[1].trim())) {
+    const idx = Number(trailingNum[2]);
+    if (idx >= 1 && idx <= 9) {
+      return { normalizedFull, baseHeader: trailingNum[1].trim(), personIndex: idx };
+    }
+  }
+
+  return { normalizedFull, baseHeader: normalizedFull, personIndex: null };
+}
+
+function matchNormalizedAlias(candidate: string): MappableField {
+  if (!candidate) return 'ignore';
 
   for (const [field, aliases] of Object.entries(HEADER_ALIAS_MAP) as Array<
     [Exclude<MappableField, 'ignore'>, string[]]
   >) {
-    if (aliases.includes(normalized)) {
+    if (aliases.includes(candidate)) {
       return field;
     }
   }
 
-  // Teilübereinstimmungen
-  if (normalized.includes('e-mail 2') || normalized.includes('e mail 2') || normalized.includes('email 2')) {
+  // Teilübereinstimmungen inkl. deutscher Abkürzungen
+  if (candidate.includes('e mail 2') || candidate.includes('email 2')) {
     return 'email2';
   }
-  if (normalized.includes('e-mail') || normalized.includes('e mail') || normalized.includes('email')) {
+  if (
+    candidate.includes('e mail') ||
+    candidate.includes('email') ||
+    candidate.includes('mailadr') ||
+    candidate === 'mail'
+  ) {
     return 'email';
   }
-  if (normalized.includes('mobil') || normalized.includes('handy') || normalized.includes('cell')) {
+  if (
+    candidate.includes('vorname') ||
+    candidate.includes('vname') ||
+    candidate.startsWith('vorn')
+  ) {
+    return 'firstName';
+  }
+  if (
+    candidate.includes('nachname') ||
+    candidate.includes('nname') ||
+    candidate.includes('familienn') ||
+    candidate.includes('famname')
+  ) {
+    return 'lastName';
+  }
+  if (candidate.includes('anrede') || candidate.startsWith('anr') || candidate.includes('titel')) {
+    return 'title';
+  }
+  if (
+    candidate.includes('beruf') ||
+    candidate.includes('tätig') ||
+    candidate.includes('taetig') ||
+    candidate.includes('position') ||
+    candidate.includes('funktion')
+  ) {
+    return 'jobTitle';
+  }
+  if (candidate.includes('abteilung') || candidate.startsWith('abt')) {
+    return 'department';
+  }
+  if (
+    candidate.includes('mobil') ||
+    candidate.includes('handy') ||
+    candidate.includes('funk') ||
+    candidate.includes('cell') ||
+    candidate.startsWith('mob')
+  ) {
     return 'mobile';
   }
-  if (normalized.includes('home phone') || normalized.includes('privat')) {
+  if (
+    candidate.includes('home phone') ||
+    candidate.includes('privat') ||
+    candidate.includes('telp') ||
+    candidate.includes('tel p') ||
+    candidate.includes('privtel')
+  ) {
     return 'homePhone';
   }
-  if (normalized.includes('telefon') || normalized.includes('phone') || normalized.includes('tel.')) {
+  if (
+    candidate.includes('telefon') ||
+    candidate.includes('phone') ||
+    candidate.includes('telnr') ||
+    candidate.includes('telg') ||
+    candidate.includes('tel g') ||
+    candidate.includes('durchwahl') ||
+    candidate.includes('fax') ||
+    candidate.startsWith('tel') ||
+    candidate.startsWith('fon')
+  ) {
     return 'businessPhone';
   }
-  if (normalized.includes('firma') || normalized.includes('company') || normalized.includes('organization')) {
+  if (
+    candidate.includes('firma') ||
+    candidate.includes('company') ||
+    candidate.includes('organization') ||
+    candidate.includes('betrieb') ||
+    candidate.includes('arbeitgeb') ||
+    candidate.includes('arbg')
+  ) {
     return 'company';
   }
-  if (normalized.includes('photo') || normalized.includes('foto') || normalized.includes('avatar')) {
-    return 'photoUrl';
+  if (
+    candidate.includes('straß') ||
+    candidate.includes('strass') ||
+    candidate.includes('hausnr') ||
+    candidate.includes('hausnummer') ||
+    candidate.includes('hnr') ||
+    candidate.includes('anschrift') ||
+    candidate.startsWith('str')
+  ) {
+    return 'street';
   }
-  if (normalized.includes('geburt') || normalized.includes('birthday')) {
+  if (candidate.includes('plz') || candidate.includes('postl') || candidate.includes('zip')) {
+    return 'postalCode';
+  }
+  if (candidate.includes('wohnort') || candidate.includes('stadt') || candidate.endsWith('ort')) {
+    return 'city';
+  }
+  if (candidate.includes('geburt') || candidate.includes('gebdat') || candidate.startsWith('geb') || candidate.includes('birthday')) {
     return 'birthday';
+  }
+  if (candidate.includes('homepage') || candidate.includes('website') || candidate.includes('webseite') || candidate.includes('url')) {
+    return 'website';
+  }
+  if (
+    candidate.includes('bemerk') ||
+    candidate.includes('notiz') ||
+    candidate.includes('kdnr') ||
+    candidate.includes('kundennum') ||
+    candidate.includes('geschl') ||
+    candidate.includes('kommentar')
+  ) {
+    return 'notes';
+  }
+  if (candidate.includes('photo') || candidate.includes('foto') || candidate.includes('avatar')) {
+    return 'photoUrl';
   }
 
   return 'ignore';
+}
+
+export function matchHeaderToField(rawHeader: string, ignoreNumberSuffix = false): MappableField {
+  const parsed = parseHeaderIndex(rawHeader);
+  if (!parsed.normalizedFull) return 'ignore';
+
+  if (!ignoreNumberSuffix) {
+    const exactFull = matchNormalizedAlias(parsed.normalizedFull);
+    if (exactFull !== 'ignore') {
+      return exactFull;
+    }
+  }
+
+  return matchNormalizedAlias(parsed.baseHeader);
+}
+
+/**
+ * Erkennt automatisch, ob eine Tabelle mehrere nummerierte Personen pro Zeile enthält
+ * (z. B. "Vname 1", "geb 1", "Beruf 1", "Vname 2", "geb 2", "Beruf 2").
+ */
+export function detectTablePersonGroups(
+  headers: string[],
+  mapping: Record<number, MappableField>,
+): TablePersonGroups {
+  const columnPersonIndex: Record<number, number | null> = {};
+  const coreIndicesByField = new Map<MappableField, Set<number>>();
+  const allIndices = new Set<number>();
+
+  headers.forEach((h, idx) => {
+    const field = mapping[idx];
+    if (!field || field === 'ignore') {
+      columnPersonIndex[idx] = null;
+      return;
+    }
+    const { personIndex } = parseHeaderIndex(h || '');
+    columnPersonIndex[idx] = personIndex;
+    if (personIndex !== null) {
+      allIndices.add(personIndex);
+      if (PERSON_CORE_FIELDS.has(field)) {
+        const set = coreIndicesByField.get(field) ?? new Set<number>();
+        set.add(personIndex);
+        coreIndicesByField.set(field, set);
+      }
+    }
+  });
+
+  let isMultiPerson = false;
+  for (const set of coreIndicesByField.values()) {
+    if (set.size >= 2 || Array.from(set).some((n) => n >= 2)) {
+      isMultiPerson = true;
+      break;
+    }
+  }
+
+  const personIndices = isMultiPerson
+    ? Array.from(allIndices).sort((a, b) => a - b)
+    : [];
+
+  return {
+    isMultiPerson,
+    personIndices,
+    columnPersonIndex: isMultiPerson ? columnPersonIndex : {},
+  };
 }
 
 function inferFieldFromSamples(values: string[], usedFields: Set<MappableField>): MappableField {
@@ -152,17 +662,38 @@ export function suggestColumnMapping(
   hasHeaderRow: boolean,
 ): Record<number, MappableField> {
   const mapping: Record<number, MappableField> = {};
-  const used = new Set<MappableField>();
   const colCount = Math.max(
     headers.length,
     ...sampleRows.map((r) => r.length),
     0,
   );
 
+  // Vorab prüfen, ob Multi-Personen-Spalten (z. B. Vname 1 + Vname 2) existieren
+  const preliminary: Record<number, MappableField> = {};
+  if (hasHeaderRow) {
+    for (let i = 0; i < colCount; i++) {
+      if (headers[i]) {
+        preliminary[i] = matchHeaderToField(headers[i], true);
+      }
+    }
+  }
+  const personGroups = hasHeaderRow
+    ? detectTablePersonGroups(headers, preliminary)
+    : { isMultiPerson: false, personIndices: [], columnPersonIndex: {} };
+
+  const usedGlobal = new Set<MappableField>();
+  const usedByPerson = new Map<number, Set<MappableField>>();
+
   for (let i = 0; i < colCount; i++) {
     let field: MappableField = 'ignore';
+    const pIdx = personGroups.isMultiPerson ? personGroups.columnPersonIndex[i] ?? null : null;
+    const used =
+      pIdx !== null
+        ? (usedByPerson.get(pIdx) ?? new Set<MappableField>())
+        : usedGlobal;
+
     if (hasHeaderRow && headers[i]) {
-      const candidate = matchHeaderToField(headers[i]);
+      const candidate = matchHeaderToField(headers[i], personGroups.isMultiPerson);
       if (candidate !== 'ignore') {
         if (candidate === 'email' && used.has('email')) {
           field = 'email2';
@@ -181,6 +712,9 @@ export function suggestColumnMapping(
 
     if (field !== 'ignore') {
       used.add(field);
+      if (pIdx !== null) {
+        usedByPerson.set(pIdx, used);
+      }
     }
     mapping[i] = field;
   }
@@ -298,85 +832,197 @@ export function inspectRawSheets(
   };
 }
 
+interface RowAccumulator {
+  mapped: Partial<Record<Exclude<MappableField, 'ignore'>, string>>;
+  streetParts: string[];
+  noteParts: string[];
+  emails: ContactEmail[];
+  phones: ContactPhone[];
+}
+
+function createAccumulator(): RowAccumulator {
+  return {
+    mapped: {},
+    streetParts: [],
+    noteParts: [],
+    emails: [],
+    phones: [],
+  };
+}
+
+function applyCellToAccumulator(
+  acc: RowAccumulator,
+  field: Exclude<MappableField, 'ignore'>,
+  val: string,
+  headerLabel?: string,
+): void {
+  if (field === 'email' || field === 'email2') {
+    acc.emails.push({ address: val });
+  } else if (field === 'mobile') {
+    acc.phones.push({ number: val, type: 'mobile' });
+  } else if (field === 'businessPhone') {
+    acc.phones.push({ number: val, type: 'business' });
+  } else if (field === 'homePhone') {
+    acc.phones.push({ number: val, type: 'home' });
+  } else if (field === 'street') {
+    acc.streetParts.push(val);
+  } else if (field === 'notes') {
+    const cleanLabel = headerLabel?.trim();
+    const isGenericNote =
+      !cleanLabel || /^(?:notiz(?:en)?|bem(?:erkung(?:en)?)?|notes?|comment|info)$/i.test(cleanLabel);
+    acc.noteParts.push(isGenericNote ? val : `${cleanLabel}: ${val}`);
+  } else if (!acc.mapped[field]) {
+    acc.mapped[field] = val;
+  }
+}
+
+function accumulatorToContact(
+  primary: RowAccumulator,
+  shared: RowAccumulator | null,
+  sourceFile: string,
+  defaultCountryCode?: string,
+): Contact | null {
+  const mapped: Partial<Record<Exclude<MappableField, 'ignore'>, string>> = {
+    ...(shared?.mapped ?? {}),
+    ...primary.mapped,
+  };
+  const streetParts =
+    primary.streetParts.length > 0 ? primary.streetParts : (shared?.streetParts ?? []);
+  const street = streetParts.join(' ').trim() || undefined;
+  if (street) mapped.street = street;
+
+  const noteParts = [...(shared?.noteParts ?? []), ...primary.noteParts];
+  const notes = noteParts.length > 0 ? noteParts.join('\n') : undefined;
+  if (notes) mapped.notes = notes;
+
+  const emails = [...primary.emails, ...(shared?.emails ?? [])];
+  const phones = [...primary.phones, ...(shared?.phones ?? [])];
+
+  const hasAny =
+    Object.keys(mapped).length > 0 || emails.length > 0 || phones.length > 0;
+  if (!hasAny) return null;
+
+  const addresses: ContactAddress[] = [];
+  if (mapped.street || mapped.postalCode || mapped.city || mapped.state || mapped.country) {
+    addresses.push({
+      type: 'business',
+      street: mapped.street,
+      postalCode: mapped.postalCode,
+      city: mapped.city,
+      state: mapped.state,
+      country: mapped.country,
+    });
+  }
+
+  return normalizeContact(
+    {
+      title: mapped.title,
+      firstName: mapped.firstName,
+      middleName: mapped.middleName,
+      lastName: mapped.lastName,
+      fullName: mapped.fullName,
+      company: mapped.company,
+      department: mapped.department,
+      jobTitle: mapped.jobTitle,
+      emails,
+      phones,
+      addresses,
+      website: mapped.website,
+      photoUrl: mapped.photoUrl,
+      birthday: mapped.birthday,
+      notes: mapped.notes,
+      categories: mapped.categories
+        ? mapped.categories
+            .split(/[;,]/)
+            .map((c) => c.trim())
+            .filter(Boolean)
+        : [],
+    },
+    sourceFile,
+    defaultCountryCode,
+  );
+}
+
 export function buildContactsFromTable(
   rows: string[][],
   mapping: Record<number, MappableField>,
   hasHeaderRow: boolean,
   sourceFile: string,
   defaultCountryCode?: string,
+  explicitHeaders?: string[],
 ): Contact[] {
+  const headers = explicitHeaders ?? (hasHeaderRow ? (rows[0] ?? []) : []);
   const dataRows = hasHeaderRow ? rows.slice(1) : rows;
   const contacts: Contact[] = [];
 
-  for (const row of dataRows) {
-    const mapped: Partial<Record<Exclude<MappableField, 'ignore'>, string>> = {};
-    const emails: ContactEmail[] = [];
-    const phones: ContactPhone[] = [];
+  const personGroups = hasHeaderRow
+    ? detectTablePersonGroups(headers, mapping)
+    : { isMultiPerson: false, personIndices: [], columnPersonIndex: {} };
 
-    for (const [colIndexStr, field] of Object.entries(mapping)) {
-      if (field === 'ignore') continue;
-      const idx = Number(colIndexStr);
+  const entries = Object.entries(mapping)
+    .filter(([, field]) => field !== 'ignore')
+    .map(([colStr, field]) => ({
+      idx: Number(colStr),
+      field: field as Exclude<MappableField, 'ignore'>,
+      header: headers[Number(colStr)],
+    }));
+
+  for (const row of dataRows) {
+    if (!personGroups.isMultiPerson) {
+      const acc = createAccumulator();
+      for (const { idx, field, header } of entries) {
+        const val = (row[idx] ?? '').trim();
+        if (!val) continue;
+        applyCellToAccumulator(acc, field, val, header);
+      }
+      const contact = accumulatorToContact(acc, null, sourceFile, defaultCountryCode);
+      if (contact) contacts.push(contact);
+      continue;
+    }
+
+    // Multi-Personen-Zeile (z. B. Vname 1 / Vname 2, geb 1 / geb 2, Beruf 1 / Beruf 2)
+    const sharedAcc = createAccumulator();
+    const personAccs = new Map<number, RowAccumulator>();
+    for (const pIdx of personGroups.personIndices) {
+      personAccs.set(pIdx, createAccumulator());
+    }
+
+    for (const { idx, field, header } of entries) {
       const val = (row[idx] ?? '').trim();
       if (!val) continue;
-
-      if (field === 'email' || field === 'email2') {
-        emails.push({ address: val });
-      } else if (field === 'mobile') {
-        phones.push({ number: val, type: 'mobile' });
-      } else if (field === 'businessPhone') {
-        phones.push({ number: val, type: 'business' });
-      } else if (field === 'homePhone') {
-        phones.push({ number: val, type: 'home' });
-      } else if (!mapped[field]) {
-        mapped[field] = val;
+      const pIdx = personGroups.columnPersonIndex[idx] ?? null;
+      if (pIdx === null) {
+        applyCellToAccumulator(sharedAcc, field, val, header);
+      } else {
+        const acc = personAccs.get(pIdx);
+        if (acc) applyCellToAccumulator(acc, field, val, header);
       }
     }
 
-    const hasAny =
-      Object.keys(mapped).length > 0 || emails.length > 0 || phones.length > 0;
-    if (!hasAny) continue;
+    let createdForRow = 0;
+    for (const pIdx of personGroups.personIndices) {
+      const pAcc = personAccs.get(pIdx);
+      if (!pAcc) continue;
+      const hasPersonOwnData =
+        Object.keys(pAcc.mapped).length > 0 ||
+        pAcc.emails.length > 0 ||
+        pAcc.phones.length > 0 ||
+        pAcc.streetParts.length > 0 ||
+        pAcc.noteParts.length > 0;
+      if (!hasPersonOwnData) continue;
 
-    const addresses: ContactAddress[] = [];
-    if (mapped.street || mapped.postalCode || mapped.city || mapped.state || mapped.country) {
-      addresses.push({
-        type: 'business',
-        street: mapped.street,
-        postalCode: mapped.postalCode,
-        city: mapped.city,
-        state: mapped.state,
-        country: mapped.country,
-      });
+      const contact = accumulatorToContact(pAcc, sharedAcc, sourceFile, defaultCountryCode);
+      if (contact) {
+        contacts.push(contact);
+        createdForRow++;
+      }
     }
 
-    contacts.push(
-      normalizeContact(
-        {
-          title: mapped.title,
-          firstName: mapped.firstName,
-          middleName: mapped.middleName,
-          lastName: mapped.lastName,
-          fullName: mapped.fullName,
-          company: mapped.company,
-          department: mapped.department,
-          jobTitle: mapped.jobTitle,
-          emails,
-          phones,
-          addresses,
-          website: mapped.website,
-          photoUrl: mapped.photoUrl,
-          birthday: mapped.birthday,
-          notes: mapped.notes,
-          categories: mapped.categories
-            ? mapped.categories
-                .split(/[;,]/)
-                .map((c) => c.trim())
-                .filter(Boolean)
-            : [],
-        },
-        sourceFile,
-        defaultCountryCode,
-      ),
-    );
+    // Falls alle Person-1/2-Spalten leer waren, aber gemeinsame Daten (z. B. Firma + Mail) vorhanden sind
+    if (createdForRow === 0) {
+      const fallback = accumulatorToContact(sharedAcc, null, sourceFile, defaultCountryCode);
+      if (fallback) contacts.push(fallback);
+    }
   }
 
   return contacts;

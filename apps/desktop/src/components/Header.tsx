@@ -1,18 +1,28 @@
 import {
   BookUser,
+  Check,
   CheckCircle2,
   DownloadCloud,
   Globe,
   History,
+  Loader2,
   LogIn,
   LogOut,
   Moon,
+  RefreshCw,
   Sun,
 } from 'lucide-react';
 import { translations, type Language } from '../i18n';
 import type { MicrosoftSession } from '../services/graphClient';
 
 export type WizardStep = 1 | 2 | 3;
+
+export interface HeaderUpdateState {
+  status: string;
+  version?: string;
+  currentVersion?: string;
+  message?: string;
+}
 
 interface HeaderProps {
   step: WizardStep;
@@ -27,7 +37,9 @@ interface HeaderProps {
   onDisconnect: () => void;
   historyCount: number;
   onOpenHistory: () => void;
-  updateState?: { status: string; version?: string } | null;
+  appVersion: string;
+  updateState?: HeaderUpdateState | null;
+  onCheckUpdates: () => void;
   onInstallUpdate?: () => void;
 }
 
@@ -44,7 +56,9 @@ export function Header({
   onDisconnect,
   historyCount,
   onOpenHistory,
+  appVersion,
   updateState,
+  onCheckUpdates,
   onInstallUpdate,
 }: HeaderProps) {
   const t = translations[language];
@@ -54,6 +68,14 @@ export function Header({
     { id: 2, label: t.steps.review, enabled: hasContacts },
     { id: 3, label: t.steps.save, enabled: hasContacts },
   ];
+
+  const isUpdateReady =
+    updateState?.status === 'available' || updateState?.status === 'downloaded';
+  const isUpdating =
+    updateState?.status === 'downloading' ||
+    updateState?.status === 'installing' ||
+    updateState?.status === 'restarting';
+  const isCheckingUpdate = updateState?.status === 'checking';
 
   return (
     <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800 dark:bg-[#1e222a]/90">
@@ -69,7 +91,7 @@ export function Header({
                 {t.appName}
               </h1>
               <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                v1.1.0
+                v{appVersion}
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">{t.subtitle}</p>
@@ -106,14 +128,48 @@ export function Header({
 
         {/* Right Controls */}
         <div className="flex items-center gap-2">
-          {updateState?.status === 'downloaded' && onInstallUpdate && (
+          {isUpdateReady && onInstallUpdate ? (
             <button
               type="button"
               onClick={onInstallUpdate}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+              title={updateState?.message}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
             >
               <DownloadCloud className="h-3.5 w-3.5" />
-              <span>{t.header.updateReady.replace('{version}', updateState.version || '')}</span>
+              <span>
+                {t.header.updateInstallNow.replace('{version}', updateState?.version || '')}
+              </span>
+            </button>
+          ) : isUpdating ? (
+            <span
+              title={updateState?.message}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+            >
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>{t.header.updatingNow}</span>
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={onCheckUpdates}
+              disabled={isCheckingUpdate}
+              title={updateState?.message || t.header.checkUpdates}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              {isCheckingUpdate ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#0078d4] dark:text-[#4cc2ff]" />
+              ) : updateState?.status === 'up-to-date' ? (
+                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5 text-[#0078d4] dark:text-[#4cc2ff]" />
+              )}
+              <span className="hidden lg:inline">
+                {isCheckingUpdate
+                  ? t.header.checkingUpdates
+                  : updateState?.status === 'up-to-date'
+                    ? t.header.upToDate
+                    : t.header.checkUpdates}
+              </span>
             </button>
           )}
 

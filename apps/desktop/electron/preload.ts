@@ -3,8 +3,24 @@ import { contextBridge, ipcRenderer } from 'electron';
 contextBridge.exposeInMainWorld('kontaktDesktop', {
   isElectron: true,
   platform: process.platform,
-  loginMicrosoft: (params: { clientId: string; tenantId?: string; includeMailRead?: boolean }) =>
-    ipcRenderer.invoke('auth:microsoft-login', params),
+  loginMicrosoft: (params: {
+    clientId: string;
+    tenantId?: string;
+    loginHint?: string;
+  }) => ipcRenderer.invoke('auth:microsoft-login', params),
+  verifyEmailLogin: (params: {
+    email: string;
+    password: string;
+    smtpHost?: string;
+    smtpPort?: number;
+  }) => ipcRenderer.invoke('auth:email-verify', params),
+  sendDirectSmtpVCard: (params: {
+    creds: { email: string; password: string; smtpHost?: string; smtpPort?: number };
+    to: string;
+    contactCount: number;
+    vcardContent: string;
+    language?: 'de' | 'en';
+  }) => ipcRenderer.invoke('mail:send-direct-smtp', params),
   extractDocument: (params: { fileName: string; bytes: Uint8Array | number[] }) =>
     ipcRenderer.invoke('file:extract-document', params),
   inspectAccdb: (params: { fileName: string; bytes: Uint8Array | number[]; password?: string }) =>
@@ -43,14 +59,25 @@ contextBridge.exposeInMainWorld('kontaktDesktop', {
     ipcRenderer.invoke('file:print-html-to-pdf', params),
   loadHistory: () => ipcRenderer.invoke('history:load'),
   saveHistory: (entries: unknown[]) => ipcRenderer.invoke('history:save', entries),
+  getAppVersion: () => ipcRenderer.invoke('app:get-version'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   installUpdateNow: () => ipcRenderer.invoke('update:install'),
   onUpdateStatus: (
-    callback: (payload: { status: string; version?: string; message?: string }) => void,
+    callback: (payload: {
+      status: string;
+      currentVersion?: string;
+      version?: string;
+      message?: string;
+    }) => void,
   ) => {
     const listener = (
       _event: Electron.IpcRendererEvent,
-      payload: { status: string; version?: string; message?: string },
+      payload: {
+        status: string;
+        currentVersion?: string;
+        version?: string;
+        message?: string;
+      },
     ) => callback(payload);
     ipcRenderer.on('update:status', listener);
     return () => ipcRenderer.removeListener('update:status', listener);

@@ -4,6 +4,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
+import {
+  sendDirectSmtpVCard,
+  verifyEmailPasswordLogin,
+  type EmailAccountCredentials,
+} from './directEmail';
 import { extractUniversalDocument, inspectAccessDatabase } from './documentExtractor';
 import {
   connectLocalOutlook,
@@ -14,6 +19,12 @@ import {
   undoLocalOutlookSync,
   type LocalSyncRequestItem,
 } from './localOutlook';
+import {
+  checkForGitHubUpdate,
+  getInstalledVersion,
+  installGitHubUpdate,
+  type UpdateStatusPayload,
+} from './updater';
 
 const OAUTH_PORT = 45892;
 const REDIRECT_URI = `http://localhost:${OAUTH_PORT}/callback`;
@@ -76,32 +87,51 @@ function getMimeType(ext: string): string {
   }
 }
 
-function emitUpdateStatus(payload: { status: string; version?: string; message?: string }): void {
+function emitUpdateStatus(payload: UpdateStatusPayload): void {
   mainWindow?.webContents.send('update:status', payload);
 }
 
 function setupAutoUpdater(): void {
-  if (!app.isPackaged) return;
-  try {
-    autoUpdater.autoDownload = true;
-    autoUpdater.autoInstallOnAppQuit = true;
+  if (app.isPackaged) {
+    try {
+      autoUpdater.autoDownload = true;
+      autoUpdater.autoInstallOnAppQuit = true;
 
-    autoUpdater.on('update-available', (info) => {
-      emitUpdateStatus({ status: 'available', version: info.version });
-    });
-    autoUpdater.on('update-downloaded', (info) => {
-      emitUpdateStatus({ status: 'downloaded', version: info.version });
-    });
-    autoUpdater.on('error', (err) => {
-      emitUpdateStatus({ status: 'error', message: err?.message || 'Update check failed' });
-    });
+      autoUpdater.on('update-available', (info) => {
+        emitUpdateStatus({
+          status: 'available',
+          currentVersion: getInstalledVersion(),
+          version: info.version,
+        });
+      });
+      autoUpdater.on('update-downloaded', (info) => {
+        emitUpdateStatus({
+          status: 'downloaded',
+          currentVersion: getInstalledVersion(),
+          version: info.version,
+        });
+      });
+      autoUpdater.on('error', (err) => {
+        emitUpdateStatus({
+          status: 'error',
+          currentVersion: getInstalledVersion(),
+          message: err?.message || 'Update check failed',
+        });
+      });
 
-    setTimeout(() => {
-      autoUpdater.checkForUpdatesAndNotify().catch(() => {});
-    }, 5000);
-  } catch {
-    // Update-Feed optional
+      setTimeout(() => {
+        autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+      }, 4500);
+      return;
+    } catch {
+      // Fallback auf GitHub-Check
+    }
   }
+
+  // Bei npx-/Quell-Installation automatisch gegen GitHub prüfen
+  setTimeout(() => {
+    checkForGitHubUpdate(emitUpdateStatus).catch(() => {});
+  }, 4000);
 }
 
 function createWindow(): void {
@@ -157,8 +187,8 @@ ipcMain.handle(
     {
       clientId,
       tenantId = 'common',
-      includeMailRead = true,
-    }: { clientId: string; tenantId?: string; includeMailRead?: boolean },
+      loginHint,
+    }: { clientId: string; tenantId?: string; loginHint?: string },
   ) => {
     if (!clientId) {
       throw new Error('Keine Microsoft Client ID konfiguriert.');
@@ -171,9 +201,6 @@ ipcMain.handle(
     const state = base64UrlEncode(crypto.randomBytes(16));
 
     const scopes = ['openid', 'profile', 'email', 'offline_access', 'User.Read', 'Contacts.ReadWrite'];
-    if (includeMailRead) {
-      scopes.push('Mail.Read');
-    }
 
     const authUrl = new URL(
       `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/authorize`,
@@ -186,6 +213,9 @@ ipcMain.handle(
     authUrl.searchParams.set('state', state);
     authUrl.searchParams.set('code_challenge', codeChallenge);
     authUrl.searchParams.set('code_challenge_method', 'S256');
+    if (loginHint?.trim()) {
+      authUrl.searchParams.set('login_hint', loginHint.trim());
+    }
 
     const authCode = await new Promise<string>((resolve, reject) => {
       const server = http.createServer((req, res) => {

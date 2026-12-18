@@ -8,12 +8,8 @@ import {
   contactsToVCard,
   generateId,
   mergeContactWithOutlook,
-  normalizeContact,
-  parseUnstructuredTextHeuristic,
-  stripHtmlToText,
   toGraphContactPayload,
   type Contact,
-  type ExtractResponse,
   type ImportHistoryEntry,
   type OutlookExistingContact,
   type OutlookFolder,
@@ -24,9 +20,17 @@ import {
 } from '@kontakt-import/shared';
 import { BACKEND_URL } from './fileProcessor';
 
+export interface EmailPasswordCredentials {
+  email: string;
+  password: string;
+  smtpHost?: string;
+  smtpPort?: number;
+}
+
 export interface MicrosoftSession {
-  mode: 'live' | 'local-outlook' | 'demo';
+  mode: 'live' | 'local-outlook' | 'email-smtp' | 'demo';
   accessToken?: string;
+  emailCredentials?: EmailPasswordCredentials;
   userName: string;
   userEmail: string;
 }
@@ -93,6 +97,7 @@ async function graphFetch<T>(accessToken: string, path: string, init?: RequestIn
 export async function loginWithMicrosoft(
   overrideClientId?: string,
   overrideTenantId?: string,
+  loginHint?: string,
 ): Promise<MicrosoftSession> {
   const saved = getSavedMicrosoftConfig();
   const clientId = overrideClientId?.trim() || saved.clientId;
@@ -115,7 +120,7 @@ export async function loginWithMicrosoft(
   const { accessToken } = await window.kontaktDesktop.loginMicrosoft({
     clientId,
     tenantId,
-    includeMailRead: true,
+    loginHint: loginHint?.trim() || undefined,
   });
   const me = await graphFetch<{ displayName?: string; mail?: string; userPrincipalName?: string }>(
     accessToken,
@@ -127,6 +132,34 @@ export async function loginWithMicrosoft(
     accessToken,
     userName: me.displayName || 'Microsoft Nutzer',
     userEmail: me.mail || me.userPrincipalName || '',
+  };
+}
+
+export async function loginWithEmailPassword(
+  creds: EmailPasswordCredentials,
+): Promise<MicrosoftSession> {
+  if (!window.kontaktDesktop?.verifyEmailLogin) {
+    throw new Error(
+      'Die direkte E-Mail-Anmeldung läuft in der Desktop-App (Electron).',
+    );
+  }
+  const cleanEmail = creds.email.trim();
+  const verified = await window.kontaktDesktop.verifyEmailLogin({
+    email: cleanEmail,
+    password: creds.password,
+    smtpHost: creds.smtpHost?.trim() || undefined,
+    smtpPort: creds.smtpPort,
+  });
+  return {
+    mode: 'email-smtp',
+    emailCredentials: {
+      email: cleanEmail,
+      password: creds.password,
+      smtpHost: verified.host,
+      smtpPort: verified.port,
+    },
+    userName: cleanEmail,
+    userEmail: cleanEmail,
   };
 }
 
@@ -153,6 +186,10 @@ export function createDemoSession(): MicrosoftSession {
 }
 
 export async function fetchOutlookFolders(session: MicrosoftSession): Promise<OutlookFolder[]> {
+  if (session.mode === 'email-smtp') {
+    return [{ id: 'default', displayName: 'E-Mail-Versand (.vcf)', isDefault: true }];
+  }
+
   if (session.mode === 'local-outlook') {
     if (!window.kontaktDesktop?.localOutlookListFolders) {
       throw new Error('Lokale Outlook-Brücke nicht verfügbar.');
@@ -214,6 +251,10 @@ export async function createOutlookFolder(
 export async function fetchExistingOutlookContacts(
   session: MicrosoftSession,
 ): Promise<OutlookExistingContact[]> {
+  if (session.mode === 'email-smtp') {
+    return [];
+  }
+
   if (session.mode === 'local-outlook') {
     if (!window.kontaktDesktop?.localOutlookListContacts) {
       return [];
@@ -289,122 +330,6 @@ function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-export async function scanOutlookMailboxSignatures(
-  session: MicrosoftSession,
-  limit = 20,
-  defaultCountryCode?: string,
-  signal?: AbortSignal,
-): Promise<Contact[]> {
-  if (session.mode === 'local-outlook') {
-    throw new Error(
-      'Der Postfach-Signatur-Scan benötigt die Anmeldung über das Microsoft-Konto (Graph API).',
-    );
-  }
-  if (session.mode === 'demo' || !session.accessToken) {
-    await abortableDelay(450, signal);
-    return [
-      normalizeContact(
-        {
-          firstName: 'Stefan',
-          lastName: 'Krämer',
-          company: 'Krämer Logistik GmbH',
-          jobTitle: 'Leiter Fuhrpark',
-          emails: [{ address: 's.kraemer@kraemer-logistik.de' }],
-          phones: [
-            { number: '+49 221 908877', type: 'business' },
-            { number: '+49 173 6611220', type: 'mobile' },
-          ],
-          addresses: [
-            {
-              type: 'business',
-              street: 'Industriering 14',
-              postalCode: '50679',
-              city: 'Köln',
-              country: 'Deutschland',
-            },
-          ],
-          notes: 'Aus Outlook-Posteingang erkannt (Signatur)',
-        },
-        'Outlook-Postfach (Demo)',
-        defaultCountryCode,
-      ),
-      normalizeContact(
-        {
-          title: 'Dr.',
-          firstName: 'Katrin',
-          lastName: 'Vogel',
-          company: 'Vogel & Partner Rechtsanwälte',
-          jobTitle: 'Partnerin',
-          emails: [{ address: 'vogel@vogel-partner.de' }],
-          phones: [{ number: '+49 69 7744110', type: 'business' }],
-          addresses: [
-            {
-              type: 'business',
-              street: 'Taunusanlage 12',
-              postalCode: '60325',
-              city: 'Frankfurt am Main',
-              country: 'Deutschland',
-            },
-          ],
-          notes: 'Aus Outlook-Posteingang erkannt (Signatur)',
-        },
-        'Outlook-Postfach (Demo)',
-        defaultCountryCode,
-      ),
-    ];
-  }
-
-  const data = await graphFetch<{
-    value?: Array<{
-      subject?: string;
-      from?: { emailAddress?: { name?: string; address?: string } };
-      body?: { contentType?: string; content?: string };
-    }>;
-  }>(
-    session.accessToken,
-    `/me/messages?$top=${limit}&$select=subject,from,body&$orderby=receivedDateTime desc`,
-    { signal },
-  );
-
-  const combinedBlocks: string[] = [];
-  for (const msg of data.value ?? []) {
-    if (signal?.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
-    }
-    const rawBody = msg.body?.content ?? '';
-    const plain =
-      msg.body?.contentType === 'html' ? stripHtmlToText(rawBody) : rawBody;
-    // Signatur steht typischerweise am Ende der Mail -> letzte 1200 Zeichen
-    const tail = plain.slice(-1200).trim();
-    if (tail) {
-      combinedBlocks.push(tail);
-    }
-  }
-
-  if (combinedBlocks.length === 0) return [];
-  const joinedText = combinedBlocks.join('\n\n---\n\n');
-
-  try {
-    const res = await fetch(`${BACKEND_URL}/api/extract/text`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: joinedText, sourceFile: 'Outlook-Postfach' }),
-      signal,
-    });
-    if (res.ok) {
-      const parsed = (await res.json()) as ExtractResponse;
-      return (parsed.contacts ?? []).map((c) =>
-        normalizeContact(c, 'Outlook-Postfach', defaultCountryCode),
-      );
-    }
-  } catch (err) {
-    if (isAbortError(err)) throw err;
-    // Offline-Fallback
-  }
-
-  return parseUnstructuredTextHeuristic(joinedText, 'Outlook-Postfach', defaultCountryCode);
-}
-
 export async function syncContactsToOutlook(params: {
   session: MicrosoftSession;
   contacts: Contact[];
@@ -425,6 +350,13 @@ export async function syncContactsToOutlook(params: {
     signal,
     onProgress,
   } = params;
+
+  if (session.mode === 'email-smtp') {
+    throw new Error(
+      'Für die direkte Outlook-Ordner-Synchronisierung melde dich bitte per Microsoft-Button oder lokalem Windows Outlook an. Mit E-Mail & Passwort kannst du die Kontakte direkt als Sammel-vCard per E-Mail senden.',
+    );
+  }
+
   const selected = contacts.filter((c) => c.selected);
   const outlookById = new Map(outlookContacts.map((oc) => [oc.id, oc]));
 
@@ -645,6 +577,10 @@ export async function undoOutlookSync(
   let restored = 0;
   const errors: string[] = [];
 
+  if (session.mode === 'email-smtp') {
+    return { deleted: 0, restored: 0, errors: [] };
+  }
+
   if (session.mode === 'local-outlook') {
     if (!window.kontaktDesktop?.localOutlookUndo) {
       return { deleted: 0, restored: 0, errors: ['Lokales Outlook Undo nicht verfügbar.'] };
@@ -695,11 +631,31 @@ export async function sendFallbackEmail(params: {
   to: string;
   contacts: Contact[];
   language: 'de' | 'en';
+  session?: MicrosoftSession | null;
 }): Promise<{ sent: boolean; message: string }> {
+  if (
+    params.session?.mode === 'email-smtp' &&
+    params.session.emailCredentials &&
+    window.kontaktDesktop?.sendDirectSmtpVCard
+  ) {
+    const vcardContent = contactsToVCard(params.contacts, '3.0');
+    return await window.kontaktDesktop.sendDirectSmtpVCard({
+      creds: params.session.emailCredentials,
+      to: params.to,
+      vcardContent,
+      contactCount: params.contacts.length,
+      language: params.language,
+    });
+  }
+
   const res = await fetch(`${BACKEND_URL}/api/send-email`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
+    body: JSON.stringify({
+      to: params.to,
+      contacts: params.contacts,
+      language: params.language,
+    }),
   });
   const data = (await res.json().catch(() => ({}))) as {
     sent?: boolean;

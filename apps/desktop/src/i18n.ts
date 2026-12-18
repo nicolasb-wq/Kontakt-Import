@@ -19,6 +19,11 @@ export const translations = {
       historyButton: 'Verlauf & Backup',
       updateAvailable: 'Update verfügbar',
       updateReady: 'Update v{version} installieren',
+      checkUpdates: 'Updates prüfen',
+      checkingUpdates: 'Prüfe...',
+      upToDate: 'Aktuell',
+      updateInstallNow: 'Update v{version} installieren',
+      updatingNow: 'Aktualisiere...',
     },
     upload: {
       title: 'Dateien, Datenbanken, Ordner oder Text einfügen',
@@ -256,6 +261,10 @@ export const translations = {
         'Kurz-Tipp: vCard 3.0 eignet sich für iPhone, Android, Mac und Outlook; vCard 4.0 für moderne CRMs; Einzel-vCards (.zip) lassen sich im klassischen Windows-Outlook einzeln per Doppelklick öffnen.',
       backToReview: 'Zurück zur Übersicht',
       startNew: 'Neuen Import starten',
+      emailSessionDesc:
+        'Du bist mit deinem E-Mail-Konto ({email}) angemeldet. Klicke unten, um alle ausgewählten Kontakte direkt als Sammel-vCard (.vcf) an dich zu senden — ein Doppelklick in Outlook öffnet & speichert sie sofort.',
+      sendDirectNow: 'Alle Kontakte jetzt per E-Mail an {email} senden',
+      switchToOutlookDirect: 'Oder direkt mit Outlook-Ordner verbinden',
     },
     history: {
       title: 'Import-Verlauf & Outlook-Backup',
@@ -274,14 +283,21 @@ export const translations = {
       close: 'Schließen',
     },
     connectModal: {
-      title: 'Mit Outlook anmelden',
+      title: 'Anmelden',
       subtitle:
-        'Wähle die passende Verbindung zu deinem Outlook-Konto, um alle Kontakte in einem Klick direkt zu speichern.',
-      msCardTitle: 'Microsoft-Konto / Outlook 365 & Neues Outlook',
-      msCardBadge: 'Empfohlen · Alle Systeme',
-      msCardDesc:
-        'Offizielle Anmeldung per Microsoft-Browser-Login (OAuth 2.0) für Outlook.com, Microsoft 365 und das neue Outlook.',
-      msLoginBtn: 'Jetzt mit Microsoft anmelden',
+        'Melde dich einfach mit E-Mail & Passwort an oder nutze den 1-Klick-Button für Microsoft / Outlook.',
+      emailSectionTitle: '1. Mit E-Mail & Passwort anmelden',
+      emailSectionDesc:
+        'Funktioniert mit Outlook, GMX, Web.de, T-Online, Gmail, IONOS, Strato u. v. m. Zugangsdaten bleiben nur temporär im Arbeitsspeicher.',
+      emailLabel: 'E-Mail-Adresse',
+      passwordLabel: 'Passwort / App-Passwort',
+      emailLoginBtn: 'Mit E-Mail anmelden',
+      emailConnecting: 'Prüfe Anmeldung...',
+      smtpShow: 'SMTP-Server manuell angeben',
+      smtpHide: 'SMTP-Server ausblenden',
+      orDivider: 'oder',
+      buttonSectionTitle: '2. Direkt per Button anmelden',
+      msLoginBtn: 'Mit Microsoft / Outlook anmelden',
       msConnecting: 'Warte auf Browser-Anmeldung...',
       configToggleShow: 'Azure App-ID konfigurieren',
       configToggleHide: 'App-ID Einstellungen ausblenden',
@@ -292,19 +308,12 @@ export const translations = {
       copied: 'Kopiert',
       copy: 'Kopieren',
       azureHint:
-        'Berechtigungen in Entra ID / Azure: User.Read, Contacts.ReadWrite, Mail.Read, offline_access.',
-      localCardTitle: 'Lokales Windows Outlook (Classic)',
-      localCardBadge: 'Ohne App-ID · Direkt lokal',
-      localCardDesc:
-        'Verbindet sich direkt mit deinem auf diesem Windows-PC installierten klassischen Outlook Desktop – ganz ohne Azure-Einrichtung.',
-      localBtn: 'Lokales Outlook verbinden',
+        'Berechtigungen in Entra ID / Azure: User.Read, Contacts.ReadWrite, offline_access.',
+      localBtn: 'Lokales Windows Outlook verbinden',
       localConnecting: 'Verbinde mit lokalem Outlook...',
       localWindowsOnly:
-        'Hinweis: Die direkte COM-Verbindung erfordert Windows + klassisches Outlook Desktop. Auf macOS/Linux oder beim neuen Outlook bitte oben „Microsoft-Konto“ nutzen.',
-      demoCardTitle: 'Demo-Modus (Sofort testen)',
-      demoCardDesc:
-        'Simuliert ein Outlook-Postfach mit Ordnern und Duplikat-Abgleich – ideal zum gefahrlosen Ausprobieren.',
-      demoBtn: 'Im Demo-Modus anmelden',
+        'Hinweis: Die direkte lokale Outlook-Verbindung erfordert Windows + klassisches Outlook Desktop.',
+      demoBtn: 'Im Demo-Modus testen',
       close: 'Schließen',
     },
   },
@@ -326,6 +335,11 @@ export const translations = {
       historyButton: 'History & Backup',
       updateAvailable: 'Update available',
       updateReady: 'Install update v{version}',
+      checkUpdates: 'Check updates',
+      checkingUpdates: 'Checking...',
+      upToDate: 'Up to date',
+      updateInstallNow: 'Install update v{version}',
+      updatingNow: 'Updating...',
     },
     upload: {
       title: 'Drop files, databases, folders, or paste text',
@@ -563,6 +577,10 @@ export const translations = {
         'Quick tip: vCard 3.0 works across iPhone, Android, Mac, and Outlook; vCard 4.0 suits modern CRMs; single vCards (.zip) can be opened individually in classic Windows Outlook.',
       backToReview: 'Back to review',
       startNew: 'Start new import',
+      emailSessionDesc:
+        'You are signed in with your email account ({email}). Click below to send all selected contacts as a multi-vCard (.vcf) directly to yourself — double-clicking it in Outlook saves them immediately.',
+      sendDirectNow: 'Email all contacts to {email} now',
+      switchToOutlookDirect: 'Or connect directly to Outlook folders',
     },
     history: {
       title: 'Import History & Outlook Backup',
@@ -581,14 +599,21 @@ export const translations = {
       close: 'Close',
     },
     connectModal: {
-      title: 'Sign in to Outlook',
+      title: 'Sign in',
       subtitle:
-        'Choose how to connect to your Outlook account to save all contacts directly in one click.',
-      msCardTitle: 'Microsoft Account / Outlook 365 & New Outlook',
-      msCardBadge: 'Recommended · Cross-platform',
-      msCardDesc:
-        'Official Microsoft browser sign-in (OAuth 2.0) for Outlook.com, Microsoft 365, and New Outlook.',
-      msLoginBtn: 'Sign in with Microsoft now',
+        'Sign in simply with email & password, or use the 1-click button for Microsoft / Outlook.',
+      emailSectionTitle: '1. Sign in with Email & Password',
+      emailSectionDesc:
+        'Works with Outlook, GMX, Web.de, T-Online, Gmail, IONOS, Strato, and more. Credentials stay in memory only.',
+      emailLabel: 'Email address',
+      passwordLabel: 'Password / App password',
+      emailLoginBtn: 'Sign in with Email',
+      emailConnecting: 'Verifying login...',
+      smtpShow: 'Specify SMTP server manually',
+      smtpHide: 'Hide SMTP settings',
+      orDivider: 'or',
+      buttonSectionTitle: '2. Sign in with one click',
+      msLoginBtn: 'Sign in with Microsoft / Outlook',
       msConnecting: 'Waiting for browser sign-in...',
       configToggleShow: 'Configure Azure App ID',
       configToggleHide: 'Hide App ID settings',
@@ -599,19 +624,12 @@ export const translations = {
       copied: 'Copied',
       copy: 'Copy',
       azureHint:
-        'Required Entra ID / Azure permissions: User.Read, Contacts.ReadWrite, Mail.Read, offline_access.',
-      localCardTitle: 'Local Windows Outlook (Classic)',
-      localCardBadge: 'No App ID needed · Direct local',
-      localCardDesc:
-        'Connects directly to classic Outlook Desktop installed on this Windows PC — no Azure app setup required.',
-      localBtn: 'Connect local Outlook',
+        'Required Entra ID / Azure permissions: User.Read, Contacts.ReadWrite, offline_access.',
+      localBtn: 'Connect local Windows Outlook',
       localConnecting: 'Connecting to local Outlook...',
       localWindowsOnly:
-        'Note: Direct COM connection requires Windows + Classic Outlook Desktop. On macOS/Linux or New Outlook, use Microsoft Account above.',
-      demoCardTitle: 'Demo Mode (Instant preview)',
-      demoCardDesc:
-        'Simulates an Outlook mailbox with folders and duplicate matching — ideal for risk-free testing.',
-      demoBtn: 'Sign in with Demo Mode',
+        'Note: Direct local Outlook connection requires Windows + Classic Outlook Desktop.',
+      demoBtn: 'Try in Demo Mode',
       close: 'Close',
     },
   },

@@ -85,7 +85,7 @@ export function SaveStep({
   const syncAbortRef = useRef<AbortController | null>(null);
 
   // Fallback Email & Export Options
-  const [emailTo, setEmailTo] = useState('');
+  const [emailTo, setEmailTo] = useState(session?.mode === 'email-smtp' ? session.userEmail : '');
   const [sendingEmail, setSendingEmail] = useState(false);
   const [emailFeedback, setEmailFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [vCardVersion, setVCardVersion] = useState<VCardVersion>('3.0');
@@ -176,16 +176,17 @@ export function SaveStep({
     }
   };
 
-  const handleSendEmail = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!emailTo.trim()) return;
+  const sendEmailToAddress = async (recipient: string) => {
+    const clean = recipient.trim();
+    if (!clean) return;
     setSendingEmail(true);
     setEmailFeedback(null);
     try {
       const res = await sendFallbackEmail({
-        to: emailTo.trim(),
+        to: clean,
         contacts: selectedContacts,
         language,
+        session,
       });
       setEmailFeedback({ ok: res.sent, text: res.message });
     } catch (err) {
@@ -196,6 +197,11 @@ export function SaveStep({
     } finally {
       setSendingEmail(false);
     }
+  };
+
+  const handleSendEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await sendEmailToAddress(emailTo);
   };
 
   return (
@@ -262,6 +268,46 @@ export function SaveStep({
               <Sparkles className="h-4 w-4 text-[#0078d4] dark:text-[#4cc2ff]" />
               {t.loginDemo}
             </button>
+          </div>
+        ) : session.mode === 'email-smtp' ? (
+          <div className="mt-5 space-y-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/30">
+            <p className="text-xs leading-relaxed text-emerald-900 dark:text-emerald-200">
+              {t.emailSessionDesc.replace('{email}', session.userEmail)}
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={sendingEmail || selectedContacts.length === 0}
+                onClick={() => sendEmailToAddress(session.userEmail)}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-45"
+              >
+                {sendingEmail ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Mail className="h-4 w-4" />
+                )}
+                {t.sendDirectNow.replace('{email}', session.userEmail)} ({selectedContacts.length})
+              </button>
+              <button
+                type="button"
+                onClick={onOpenConnectModal}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <CloudUpload className="h-3.5 w-3.5" />
+                {t.switchToOutlookDirect}
+              </button>
+            </div>
+            {emailFeedback && (
+              <p
+                className={`text-xs font-medium ${
+                  emailFeedback.ok
+                    ? 'text-emerald-700 dark:text-emerald-300'
+                    : 'text-red-700 dark:text-red-300'
+                }`}
+              >
+                {emailFeedback.text}
+              </p>
+            )}
           </div>
         ) : (
           <div className="mt-6 space-y-5">
