@@ -70,12 +70,17 @@ const ALL_FIELDS: MappableField[] = [
   'firstName',
   'middleName',
   'lastName',
+  'nickName',
   'fullName',
   'company',
   'department',
   'jobTitle',
+  'profession',
+  'officeLocation',
+  'spouseName',
   'email',
   'email2',
+  'email3',
   'mobile',
   'businessPhone',
   'homePhone',
@@ -84,6 +89,11 @@ const ALL_FIELDS: MappableField[] = [
   'city',
   'state',
   'country',
+  'homeStreet',
+  'homePostalCode',
+  'homeCity',
+  'homeState',
+  'homeCountry',
   'website',
   'birthday',
   'notes',
@@ -462,6 +472,24 @@ export function ColumnMappingModal({
                   {t.encodingRepaired.replace('{encoding}', inspection.detectedEncoding)}
                 </div>
               )}
+
+              {/* Kompakte Kennzahl über die Anzahl aktiv zugeordneter Spalten */}
+              {colCount > 0 && (
+                <div className="inline-flex items-center gap-1.5 rounded-lg bg-[#0078d4]/10 px-2.5 py-1 text-xs font-medium text-[#0078d4] dark:bg-[#4cc2ff]/15 dark:text-[#4cc2ff]">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {t.mappedSummary
+                    .replace(
+                      '{mapped}',
+                      String(
+                        // Alle Spalten zählen, die aktuell einem konkreten Outlook-Zielfeld zugeordnet sind
+                        Array.from({ length: colCount }).filter(
+                          (_, i) => (mapping[i] ?? 'ignore') !== 'ignore',
+                        ).length,
+                      ),
+                    )
+                    .replace('{total}', String(colCount))}
+                </div>
+              )}
             </div>
 
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -623,11 +651,12 @@ export function ColumnMappingModal({
                           ? currentHeaders[idx] || fallbackColLabel
                           : fallbackColLabel;
                         const dataRows = hasHeaderRow ? currentRows.slice(1) : currentRows;
-                        // Bis zu 3 nicht-leere Beispielwerte aus den ersten Datenzeilen extrahieren
+                        // Bis zu 3 nicht-leere Beispielwerte aus den ersten 50 Datenzeilen extrahieren
                         const samples = dataRows
-                          .slice(0, 3)
-                          .map((r) => r[idx])
-                          .filter(Boolean);
+                          .slice(0, 50)
+                          .map((r) => (r[idx] ?? '').trim())
+                          .filter(Boolean)
+                          .slice(0, 3);
                         const mapped = mapping[idx] ?? 'ignore';
                         // Zugehörigen Personen-Index (oder `null` für gemeinsame Firmenfelder) ermitteln
                         const pIdx = personGroups.isMultiPerson

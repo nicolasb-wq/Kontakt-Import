@@ -453,7 +453,7 @@ export async function fetchExistingOutlookContacts(
 
   const all: OutlookExistingContact[] = [];
   let nextPath: string | null =
-    '/me/contacts?$top=200&$select=id,title,displayName,givenName,middleName,surname,companyName,department,jobTitle,emailAddresses,mobilePhone,businessPhones,homePhones,businessAddress,homeAddress,otherAddress,businessHomePage,birthday,personalNotes,categories';
+    '/me/contacts?$top=200&$select=id,title,displayName,givenName,middleName,surname,nickName,companyName,department,jobTitle,profession,officeLocation,spouseName,emailAddresses,mobilePhone,businessPhones,homePhones,businessAddress,homeAddress,otherAddress,businessHomePage,birthday,personalNotes,categories';
 
   /** Erwartetes Antwortformat einer paginierten Microsoft-Graph-Kontaktabfrage. */
   interface GraphContactsPage {

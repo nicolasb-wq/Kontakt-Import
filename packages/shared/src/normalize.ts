@@ -380,6 +380,97 @@ export function isValidEmail(email: string): boolean {
 }
 
 /**
+ * Extrahiert alle gültigen E-Mail-Adressen aus einer Tabellenzelle.
+ * Bereinigt Microsoft-Access-Hyperlinks (`max@web.de#mailto:max@web.de#`), `mailto:`-Präfixe,
+ * das Format `Name <user@domain.de>` sowie mehrfach belegte Zellen (`a@b.de; c@d.de`).
+ * @param raw Roher Zellwert.
+ * @returns Deduplizierte Liste gültiger `ContactEmail`-Objekte.
+ */
+export function extractEmailsFromCell(raw: string): ContactEmail[] {
+  // Nicht-Strings oder leere Zellen sofort mit leerer Liste beantworten
+  if (typeof raw !== 'string') return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+
+  const results: ContactEmail[] = [];
+  const seen = new Set<string>();
+
+  /** Fügt eine Kandidatenadresse nach `mailto:`-Bereinigung, Validierung und Deduplizierung hinzu. */
+  const addCandidate = (candidateAddr: string, candidateName?: string) => {
+    const cleanAddr = candidateAddr
+      .trim()
+      .replace(/^mailto:\s*/i, '')
+      .replace(/^<|>$/g, '')
+      .trim()
+      .toLowerCase();
+    // Nur gültige und innerhalb dieser Zelle noch nicht erfasste E-Mails aufnehmen
+    if (!cleanAddr || seen.has(cleanAddr) || !isValidEmail(cleanAddr)) return;
+    seen.add(cleanAddr);
+    const cleanName = candidateName?.trim() || undefined;
+    results.push({ address: cleanAddr, name: cleanName });
+  };
+
+  // Zuerst Access-Hyperlink-Segmente an `#` zerlegen (z. B. "Anzeige#mailto:max@web.de#")
+  const hashSegments = trimmed.includes('#') ? trimmed.split('#') : [trimmed];
+  // Alle `#`-Abschnitte durchgehen und nach potenziellen Trennzeichen weiter aufteilen
+  for (const hashPart of hashSegments) {
+    const cleanPart = hashPart.trim();
+    if (!cleanPart) continue;
+    // Mehrfache E-Mail-Adressen an Semikolon, Komma, Zeilenumbruch, Pipe oder " / " trennen
+    const tokens = cleanPart.split(/[;,\r\n|]+|\s+\/\s+/);
+    // Jedes einzelne Token auf `Name <mail>` oder nackte E-Mail-Adressen prüfen
+    for (const token of tokens) {
+      const part = token.trim().replace(/^mailto:\s*/i, '').trim();
+      if (!part) continue;
+
+      // Struktur `Max Mustermann <max@firma.de>` vor nacktem Regex auswerten, um Anzeigenamen zu retten
+      const angleMatch = part.match(/^(?:"?([^"<]+?)"?\s*)?<([^>\s]+@[^>\s]+)>$/);
+      if (angleMatch) {
+        addCandidate(angleMatch[2], angleMatch[1]);
+        continue;
+      }
+
+      // Alle eingebetteten E-Mail-Adressen innerhalb des Tokens auslesen
+      const bareMatches = part.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) ?? [];
+      // Jede gefundene Einzeladresse validiert übernehmen
+      for (const m of bareMatches) {
+        addCandidate(m);
+      }
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Bereinigt Webseiten-Zellen inklusive Microsoft-Access-Hyperlinks
+ * (z. B. `"Firma#https://firma.de#"` oder `"#https://firma.de#"` -> `"https://firma.de"`).
+ * @param raw Roher URL-Zellwert.
+ * @returns Bereinigte URL oder `undefined`, falls leer.
+ */
+export function cleanUrlCell(raw: string): string | undefined {
+  // Nicht-Strings oder leere Werte ignorieren
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+
+  // Bei Access-Hyperlinks (`Anzeige#URL#`) bevorzugt den echten URL-Bestandteil herausgreifen
+  if (trimmed.includes('#')) {
+    const parts = trimmed
+      .split('#')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    // Erstes Segment mit erkennbarem Web-Präfix wählen
+    const urlPart = parts.find((p) => /^(?:https?:\/\/|www\.)/i.test(p));
+    if (urlPart) return urlPart;
+    // Fallback auf erstes nicht-leeres Segment nach Entfernen der `#`-Trennzeichen
+    return parts[0] || undefined;
+  }
+
+  return trimmed;
+}
+
+/**
  * Berechnet einen sinnvollen Anzeigenamen aus Vor-/Nachname, Firma oder Fallback-E-Mail.
  * @param firstName Vorname.
  * @param lastName Nachname.
@@ -479,6 +570,30 @@ export function normalizeContact(
     firstName = split.firstName;
     middleName = middleName || split.middleName;
     lastName = split.lastName;
+  } else if (firstName && !lastName && fallbackFullName) {
+    // Vorname vorhanden, Nachname fehlt: aus `fullName` (z. B. "Name = Bauer" oder "Bauer, Nicolas") retten
+    if (fallbackFullName.includes(',')) {
+      const split = splitFullName(fallbackFullName);
+      title = title || split.title;
+      middleName = middleName || split.middleName;
+      lastName = split.lastName || lastName;
+    } else if (fallbackFullName.toLowerCase().startsWith(firstName.toLowerCase() + ' ')) {
+      lastName = fallbackFullName.slice(firstName.length).trim();
+    } else if (fallbackFullName.toLowerCase() !== firstName.toLowerCase()) {
+      lastName = fallbackFullName;
+    }
+  } else if (!firstName && lastName && fallbackFullName) {
+    // Nachname vorhanden, Vorname fehlt: symmetrisch aus `fullName` ergänzen
+    if (fallbackFullName.includes(',')) {
+      const split = splitFullName(fallbackFullName);
+      title = title || split.title;
+      middleName = middleName || split.middleName;
+      firstName = split.firstName || firstName;
+    } else if (fallbackFullName.toLowerCase().endsWith(' ' + lastName.toLowerCase())) {
+      firstName = fallbackFullName.slice(0, fallbackFullName.length - lastName.length).trim();
+    } else if (fallbackFullName.toLowerCase() !== lastName.toLowerCase()) {
+      firstName = fallbackFullName;
+    }
   }
 
   // E-Mails robust aus Arrays, Einzelstrings oder Objekten extrahieren und deduplizieren
@@ -491,7 +606,7 @@ export function normalizeContact(
         : [];
   const seenEmails = new Set<string>();
   const emails: ContactEmail[] = [];
-  // Alle E-Mail-Kandidaten vereinheitlichen und doppelte Adressen pro Kontakt herausfiltern
+  // Alle E-Mail-Kandidaten vereinheitlichen, Hyperlinks/Mehrfachzellen bereinigen und deduplizieren
   for (const entry of rawEmailsList) {
     // Leere oder null-Elemente im Array überspringen
     if (!entry) continue;
@@ -501,13 +616,33 @@ export function normalizeContact(
         : typeof entry === 'object'
           ? asCleanString((entry as { address?: unknown }).address)
           : undefined;
-    const addr = rawAddr?.toLowerCase();
-    // Leere oder innerhalb desselben Kontakts bereits erfasste E-Mails auslassen
+    const explicitName =
+      typeof entry === 'object' ? asCleanString((entry as { name?: unknown }).name) : undefined;
+    // Leere Adressangaben direkt überspringen
+    if (!rawAddr) continue;
+
+    // Enthalten Einträge Access-Hyperlinks (`#`), `mailto:`, Trennzeichen oder Leerzeichen, gezielt zerlegen
+    if (/[#,;<>|\s]|mailto:/i.test(rawAddr)) {
+      const extracted = extractEmailsFromCell(rawAddr);
+      // Falls mindestens eine gültige Adresse extrahiert wurde, alle gefundenen übernehmen
+      if (extracted.length > 0) {
+        for (const item of extracted) {
+          // Bereits in diesem Kontakt enthaltene E-Mails überspringen
+          if (seenEmails.has(item.address)) continue;
+          seenEmails.add(item.address);
+          const resolvedName =
+            item.name || (extracted.length === 1 ? explicitName : undefined);
+          emails.push({ address: item.address, name: resolvedName });
+        }
+        continue;
+      }
+    }
+
+    const addr = rawAddr.toLowerCase();
+    // Bereits erfasste E-Mails auslassen; ungültige Einzelwerte bleiben für `validateContact` erhalten
     if (!addr || seenEmails.has(addr)) continue;
     seenEmails.add(addr);
-    const name =
-      typeof entry === 'object' ? asCleanString((entry as { name?: unknown }).name) : undefined;
-    emails.push({ address: addr, name });
+    emails.push({ address: addr, name: explicitName });
   }
 
   // Telefonnummern robust aus Arrays oder Einzelstrings extrahieren, normieren und deduplizieren
@@ -602,6 +737,7 @@ export function normalizeContact(
     typeof safePartial.birthday === 'number'
       ? safePartial.birthday
       : asCleanString(safePartial.birthday);
+  const rawWebsite = asCleanString(safePartial.website);
 
   const dupAction = safePartial.duplicateAction;
   const duplicateAction =
@@ -616,15 +752,19 @@ export function normalizeContact(
     middleName,
     lastName,
     displayName,
+    nickName: asCleanString(safePartial.nickName),
     company,
     department: asCleanString(safePartial.department),
     jobTitle: asCleanString(safePartial.jobTitle),
+    profession: asCleanString(safePartial.profession),
+    officeLocation: asCleanString(safePartial.officeLocation),
     emails,
     phones,
     addresses,
-    website: asCleanString(safePartial.website),
+    website: rawWebsite ? cleanUrlCell(rawWebsite) : undefined,
     photoUrl: asCleanString(safePartial.photoUrl),
     photoBase64: asCleanString(safePartial.photoBase64),
+    spouseName: asCleanString(safePartial.spouseName),
     birthday: normalizeBirthday(rawBirthday),
     notes: asCleanString(safePartial.notes),
     categories,

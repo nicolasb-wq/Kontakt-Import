@@ -29,11 +29,16 @@ export type MappableField =
   | 'middleName'
   | 'lastName'
   | 'fullName'
+  | 'nickName'
   | 'company'
   | 'department'
   | 'jobTitle'
+  | 'profession'
+  | 'officeLocation'
+  | 'spouseName'
   | 'email'
   | 'email2'
+  | 'email3'
   | 'mobile'
   | 'businessPhone'
   | 'homePhone'
@@ -42,6 +47,11 @@ export type MappableField =
   | 'city'
   | 'state'
   | 'country'
+  | 'homeStreet'
+  | 'homePostalCode'
+  | 'homeCity'
+  | 'homeState'
+  | 'homeCountry'
   | 'website'
   | 'birthday'
   | 'notes'
@@ -95,11 +105,14 @@ export interface Contact {
   middleName?: string;
   lastName: string;
   displayName: string;
+  nickName?: string;
 
   // Organisation
   company?: string;
   department?: string;
   jobTitle?: string;
+  profession?: string;
+  officeLocation?: string;
 
   // Kommunikationsdaten (erweitert für Outlook)
   emails: ContactEmail[];
@@ -112,6 +125,7 @@ export interface Contact {
   photoBase64?: string;
 
   // Zusätzliche Outlook-Felder
+  spouseName?: string;
   birthday?: string; // YYYY-MM-DD
   notes?: string;
   categories: string[];
@@ -150,9 +164,13 @@ export interface OutlookExistingContact {
   givenName?: string;
   middleName?: string;
   surname?: string;
+  nickName?: string;
   companyName?: string;
   department?: string;
   jobTitle?: string;
+  profession?: string;
+  officeLocation?: string;
+  spouseName?: string;
   emailAddresses?: Array<{ address?: string; name?: string }>;
   mobilePhone?: string;
   businessPhones?: string[];

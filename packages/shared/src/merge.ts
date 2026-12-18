@@ -115,9 +115,13 @@ export function outlookContactToInternal(
       middleName: oc.middleName,
       lastName: oc.surname ?? '',
       displayName: oc.displayName,
+      nickName: oc.nickName,
       company: oc.companyName,
       department: oc.department,
       jobTitle: oc.jobTitle,
+      profession: oc.profession,
+      officeLocation: oc.officeLocation,
+      spouseName: oc.spouseName,
       // Nur E-Mail-Einträge mit gesetzter Adresse übernehmen und ins interne ContactEmail-Format mappen
       emails: (oc.emailAddresses ?? [])
         .filter((e): e is { address: string; name?: string } => Boolean(e.address))
@@ -161,9 +165,13 @@ export function mergeContactWithOutlook(
     middleName: existing.middleName ?? null,
     surname: existing.surname ?? null,
     displayName: existing.displayName,
+    nickName: existing.nickName ?? null,
     companyName: existing.companyName ?? null,
     department: existing.department ?? null,
     jobTitle: existing.jobTitle ?? null,
+    profession: existing.profession ?? null,
+    officeLocation: existing.officeLocation ?? null,
+    spouseName: existing.spouseName ?? null,
     emailAddresses: existing.emailAddresses ?? [],
     mobilePhone: existing.mobilePhone ?? null,
     businessPhones: existing.businessPhones ?? [],
@@ -216,9 +224,28 @@ export function mergeContactWithOutlook(
   const middleName = pickScalar('middleName', 'Zweitname', existing.middleName, incoming.middleName);
   const surname = pickScalar('surname', 'Nachname', existing.surname, incoming.lastName);
   const displayName = existing.displayName || incoming.displayName;
+  const nickName = pickScalar('nickName', 'Spitzname', existing.nickName, incoming.nickName);
   const companyName = pickScalar('companyName', 'Firma', existing.companyName, incoming.company);
   const department = pickScalar('department', 'Abteilung', existing.department, incoming.department);
   const jobTitle = pickScalar('jobTitle', 'Position', existing.jobTitle, incoming.jobTitle);
+  const profession = pickScalar(
+    'profession',
+    'Beruf / Beschäftigung',
+    existing.profession,
+    incoming.profession,
+  );
+  const officeLocation = pickScalar(
+    'officeLocation',
+    'Büro / Standort',
+    existing.officeLocation,
+    incoming.officeLocation,
+  );
+  const spouseName = pickScalar(
+    'spouseName',
+    'Ehepartner / Partner',
+    existing.spouseName,
+    incoming.spouseName,
+  );
   const businessHomePage = pickScalar(
     'businessHomePage',
     'Website',
@@ -430,9 +457,13 @@ export function mergeContactWithOutlook(
     middleName,
     surname,
     displayName,
+    nickName,
     companyName,
     department,
     jobTitle,
+    profession,
+    officeLocation,
+    spouseName,
     emailAddresses: mergedEmails,
     mobilePhone,
     businessPhones,

@@ -21,6 +21,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildContactsFromTable,
   classifyFile,
+  cleanUrlCell,
   contactsToExcelBuffer,
   contactsToGoogleCsv,
   contactsToIndividualVCardZip,
@@ -30,6 +31,8 @@ import {
   contactsToVCard,
   decodeTextBuffer,
   detectDuplicates,
+  extractEmailsFromCell,
+  extractPhonesFromCell,
   groupContactsByCompany,
   inspectRawSheets,
   inspectTabularBuffer,
@@ -48,6 +51,7 @@ import {
   parseXmlContacts,
   phoneComparisonKey,
   repairMojibake,
+  splitCombinedPlzCity,
   splitFullName,
   stripHtmlToText,
   stripRtfToText,
@@ -719,9 +723,12 @@ describe('QA regression fixes across shared modules', () => {
     ].join('\r\n');
 
     const emlContacts = parseEmlText(eml, 'mail.eml');
-    // Prüft über `.some`, ob sowohl der angehängte vCard-Kontakt als auch die Textsignatur erkannt wurden
+    // Prüft über `.some`, ob sowohl der angehängte vCard-Kontakt als auch die Textsignatur inkl. Telefon & Website erkannt wurden
     expect(emlContacts.some((c) => c.lastName === 'Böhm')).toBe(true);
-    expect(emlContacts.some((c) => c.lastName === 'Weber')).toBe(true);
+    const weber = emlContacts.find((c) => c.lastName === 'Weber');
+    expect(weber).toBeDefined();
+    expect(weber?.phones.some((p) => p.number.includes('882210'))).toBe(true);
+    expect(weber?.website).toContain('nordwind.de');
     // 7bit-URL darf niemals fälschlich als Quoted-Printable '=AB' verstümmelt werden
     const webEml = [
       'From: Info <info@firma.de>',
@@ -865,3 +872,370 @@ describe('QA regression fixes across shared modules', () => {
     expect((previousPayload.otherAddress as { street?: string })?.street).toBe('Altweg 1');
   });
 });
+
+// Testgruppe für v1.3.0: vollständige E-Mail-, Nachnamen-, Rufnummern-, Privatadress- und Outlook-Feldabdeckung
+describe('v1.3.0 complete Outlook mapping & extraction', () => {
+  // Prüft, dass "Name" neben "Vorname" / "Vname 1" / "Vname 2" als Nachname erhalten bleibt
+  it('preserves last names when Name appears beside Vorname or Vname 1/2', () => {
+    const singleMap = suggestColumnMapping(
+      ['Vorname', 'Name', 'Mail:'],
+      [['Nicolas', 'Bauer', 'nicolas@example.de']],
+      true,
+    );
+    expect(singleMap[0]).toBe('firstName');
+    expect(singleMap[1]).toBe('lastName');
+    expect(singleMap[2]).toBe('email');
+
+    const singleContacts = buildContactsFromTable(
+      [
+        ['Vorname', 'Name', 'Mail:'],
+        ['Nicolas', 'Bauer', 'nicolas@example.de'],
+      ],
+      singleMap,
+      true,
+      'kunden.xlsx',
+    );
+    expect(singleContacts).toHaveLength(1);
+    expect(singleContacts[0].firstName).toBe('Nicolas');
+    expect(singleContacts[0].lastName).toBe('Bauer');
+    expect(singleContacts[0].emails[0].address).toBe('nicolas@example.de');
+
+    // Prüft auch die Rückfallrettung in normalizeContact, wenn Vname 1 + Name manuell als fullName ankommen
+    const rescued = normalizeContact({ firstName: 'Nicolas', fullName: 'Bauer' });
+    expect(rescued.firstName).toBe('Nicolas');
+    expect(rescued.lastName).toBe('Bauer');
+
+    // Multi-Personen-Zeile mit Vname 1 / Name 1 / Vname 2 / Name 2
+    const multiMap = suggestColumnMapping(
+      ['Vname 1', 'Name 1', 'Beruf 1', 'Vname 2', 'Name 2', 'Beschäftigung 2'],
+      [['Anna', 'Berger', 'Ärztin', 'Tim', 'Berger', 'Architekt']],
+      true,
+    );
+    expect(multiMap[0]).toBe('firstName');
+    expect(multiMap[1]).toBe('lastName');
+    expect(multiMap[2]).toBe('jobTitle');
+    expect(multiMap[3]).toBe('firstName');
+    expect(multiMap[4]).toBe('lastName');
+    expect(multiMap[5]).toBe('profession');
+
+    const multiContacts = buildContactsFromTable(
+      [
+        ['Vname 1', 'Name 1', 'Beruf 1', 'Vname 2', 'Name 2', 'Beschäftigung 2'],
+        ['Anna', 'Berger', 'Ärztin', 'Tim', 'Berger', 'Architekt'],
+      ],
+      multiMap,
+      true,
+      'haushalt.xlsx',
+    );
+    expect(multiContacts).toHaveLength(2);
+    expect(multiContacts[0].lastName).toBe('Berger');
+    expect(multiContacts[0].jobTitle).toBe('Ärztin');
+    expect(multiContacts[1].lastName).toBe('Berger');
+    expect(multiContacts[1].profession).toBe('Architekt');
+  });
+
+  // Prüft E-Mail-Varianten, Access-Hyperlinks, Mehrfach-E-Mails und sichere Inhaltsrettung
+  it('recognizes email variants, Access hyperlinks, multi-emails and rescues unknown email columns', () => {
+    const map = suggestColumnMapping(
+      [
+        'Mail privat',
+        'Privatmail',
+        'E-Mail (1)',
+        'Geschäftsmail',
+        'E-Mail 3',
+        'Kontaktinfo',
+        'SF-Nr',
+        'XYZ-Code',
+      ],
+      [
+        [
+          'p1@web.de',
+          'p2@web.de',
+          'm1@firma.de',
+          'g1@firma.de',
+          'e3@firma.de',
+          'rescue@domain.de',
+          'SF 12',
+          '47110815',
+        ],
+      ],
+      true,
+    );
+    expect(map[0]).toBe('email');
+    expect(map[1]).toBe('email2');
+    expect(map[2]).toBe('email3');
+    expect(map[3]).toBe('email3');
+    expect(map[4]).toBe('email3');
+    expect(map[5]).toBe('email3'); // Gerettet statt ignoriert
+    expect(map[6]).toBe('ignore'); // SF-Nr bleibt ignoriert
+    expect(map[7]).toBe('ignore'); // Unbekannter Zahlencode bleibt ignoriert
+
+    // Einzeln: unbekannte Spalte ohne vorherige E-Mail-Spalte wird zu `email`
+    const rescueSingle = suggestColumnMapping(
+      ['Kontaktinfo'],
+      [['max@web.de#mailto:max@web.de#']],
+      true,
+    );
+    expect(rescueSingle[0]).toBe('email');
+
+    // Hyperlink- und Mehrfachzellen sauber zerlegen
+    expect(extractEmailsFromCell('max@web.de#mailto:max@web.de#').map((e) => e.address)).toEqual([
+      'max@web.de',
+    ]);
+    expect(
+      extractEmailsFromCell('a@b.de; c@d.de, Max Mustermann <e@f.de>').map((e) => e.address),
+    ).toEqual(['a@b.de', 'c@d.de', 'e@f.de']);
+    expect(cleanUrlCell('Firma#https://firma.de#')).toBe('https://firma.de');
+  });
+
+  // Prüft Telefon-Bereinigung mit Labels, Mehrfachnummern, Excel-Null-Reparatur und Nicht-Rufnummern-Filter
+  it('extracts labeled/multi phones, restores Excel leading 0, and rejects IBAN/dates/contracts', () => {
+    expect(extractPhonesFromCell('Handy: 0170 123456', 'business')).toEqual([
+      { number: '0170 123456', type: 'mobile' },
+    ]);
+    expect(extractPhonesFromCell('0171 554433 (privat)', 'mobile')).toEqual([
+      { number: '0171 554433', type: 'home' },
+    ]);
+    expect(extractPhonesFromCell('0170 111 / 0171 222', 'mobile')).toEqual([
+      { number: '0170 111', type: 'mobile' },
+      { number: '0171 222', type: 'mobile' },
+    ]);
+    // Vorwahl mit " / " darf nicht auseinandergerissen werden
+    expect(extractPhonesFromCell('040 / 1234567', 'business')).toEqual([
+      { number: '040 / 1234567', type: 'business' },
+    ]);
+    // Excel-abgeschnittene führende Null bei deutscher Mobilnummer wiederherstellen
+    expect(extractPhonesFromCell('1701234567', 'mobile')).toEqual([
+      { number: '01701234567', type: 'mobile' },
+    ]);
+    // Nicht-Rufnummern weiterhin konsequent abweisen
+    expect(extractPhonesFromCell('DE89370400440532013000', 'business')).toHaveLength(0);
+    expect(extractPhonesFromCell('14.05.1985', 'business')).toHaveLength(0);
+    expect(extractPhonesFromCell('1.250,00 EUR', 'business')).toHaveLength(0);
+    expect(extractPhonesFromCell('SF-Nr 1234567', 'business')).toHaveLength(0);
+    expect(extractPhonesFromCell('Vertrag Nr. 1234567', 'business')).toHaveLength(0);
+  });
+
+  // Prüft Privatadressen (niemals homePhone!), Wohnort-Kontextregel, PLZ+Ort-Split und neue Outlook-Felder
+  it('maps home addresses separately, splits combined PLZ/City, and maps extended Outlook fields', () => {
+    const mapWithoutHomeAnchor = suggestColumnMapping(
+      ['Straße', 'PLZ', 'Wohnort'],
+      [['Hauptstr. 1', '10115', 'Berlin']],
+      true,
+    );
+    expect(mapWithoutHomeAnchor[0]).toBe('street');
+    expect(mapWithoutHomeAnchor[1]).toBe('postalCode');
+    expect(mapWithoutHomeAnchor[2]).toBe('city');
+
+    const mapWithHome = suggestColumnMapping(
+      [
+        'Vorname',
+        'Nachname',
+        'Spitzname',
+        'Ehepartner',
+        'Beschäftigung',
+        'Bürostandort',
+        'Privatadresse',
+        'PLZ privat',
+        'Ort privat',
+        'Wohnadresse',
+        'Privat-Telefon',
+      ],
+      [
+        [
+          'Max',
+          'Muster',
+          'Maxi',
+          'Eva Muster',
+          'Architekt',
+          'Haus B / Raum 12',
+          'Privatweg 5',
+          '10115 Berlin',
+          '',
+          'Zweitweg 2',
+          '030 998877',
+        ],
+      ],
+      true,
+    );
+    expect(mapWithHome[2]).toBe('nickName');
+    expect(mapWithHome[3]).toBe('spouseName');
+    expect(mapWithHome[4]).toBe('profession');
+    expect(mapWithHome[5]).toBe('officeLocation');
+    expect(mapWithHome[6]).toBe('homeStreet');
+    expect(mapWithHome[7]).toBe('homePostalCode');
+    expect(mapWithHome[8]).toBe('homeCity');
+    expect(mapWithHome[9]).toBe('homeStreet');
+    expect(mapWithHome[10]).toBe('homePhone');
+
+    // Kombiniertes "10115 Berlin" korrekt aufteilen
+    expect(splitCombinedPlzCity('10115 Berlin', undefined)).toEqual({
+      postalCode: '10115',
+      city: 'Berlin',
+    });
+    expect(splitCombinedPlzCity(undefined, '80539 München')).toEqual({
+      postalCode: '80539',
+      city: 'München',
+    });
+
+    const built = buildContactsFromTable(
+      [
+        ['Vorname', 'Nachname', 'Privatadresse', 'PLZ privat', 'Wohnort'],
+        ['Mia', 'Klein', 'Parkstr. 8', '20095 Hamburg', ''],
+      ],
+      suggestColumnMapping(
+        ['Vorname', 'Nachname', 'Privatadresse', 'PLZ privat', 'Wohnort'],
+        [['Mia', 'Klein', 'Parkstr. 8', '20095 Hamburg', '']],
+        true,
+      ),
+      true,
+      'privat.csv',
+    );
+    expect(built[0].addresses).toHaveLength(1);
+    expect(built[0].addresses[0]).toMatchObject({
+      type: 'home',
+      street: 'Parkstr. 8',
+      postalCode: '20095',
+      city: 'Hamburg',
+    });
+  });
+
+  // Prüft strukturierte "Label: Wert"-Blöcke im Textparser
+  it('parses structured Label: Value blocks accurately', () => {
+    const block = [
+      'Vorname: Lukas',
+      'Name: Weber',
+      'E-Mail: lukas.weber@example.de',
+      'Mobil: 0170 4455667',
+      'Privatadresse: Lindenstr. 12',
+      'PLZ privat: 50667',
+      'Ort privat: Köln',
+      'Beschäftigung: Softwareentwickler',
+      'Ehepartner: Julia Weber',
+    ].join('\n');
+    const parsed = parseUnstructuredTextHeuristic(block, 'notiz.txt');
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].firstName).toBe('Lukas');
+    expect(parsed[0].lastName).toBe('Weber');
+    expect(parsed[0].emails[0].address).toBe('lukas.weber@example.de');
+    expect(parsed[0].profession).toBe('Softwareentwickler');
+    expect(parsed[0].spouseName).toBe('Julia Weber');
+    expect(parsed[0].addresses[0]).toMatchObject({
+      type: 'home',
+      street: 'Lindenstr. 12',
+      postalCode: '50667',
+      city: 'Köln',
+    });
+  });
+
+  // Prüft Export, Graph-Payload (inkl. Überlauf in personalNotes) und Smart-Merge mit neuen Outlook-Feldern
+  it('exports and merges extended Outlook fields and preserves Graph phone/email overflow', () => {
+    const contact = normalizeContact({
+      firstName: 'Laura',
+      lastName: 'Fischer',
+      nickName: 'Lau',
+      profession: 'Steuerberaterin',
+      officeLocation: 'Etage 3',
+      spouseName: 'Mark Fischer',
+      emails: [
+        { address: 'e1@test.de' },
+        { address: 'e2@test.de' },
+        { address: 'e3@test.de' },
+        { address: 'e4@test.de' },
+      ],
+      phones: [
+        { number: '+49 170 1111111', type: 'mobile' },
+        { number: '+49 171 2222222', type: 'mobile' },
+        { number: '+49 172 3333333', type: 'mobile' },
+        { number: '+49 173 4444444', type: 'mobile' },
+        { number: '+49 174 5555555', type: 'mobile' },
+        { number: '+49 175 6666666', type: 'mobile' },
+      ],
+      addresses: [
+        { type: 'home', street: 'Heimweg 1', postalCode: '10115', city: 'Berlin', country: 'DE' },
+      ],
+    });
+
+    const payload = toGraphContactPayload(contact);
+    expect(payload.nickName).toBe('Lau');
+    expect(payload.profession).toBe('Steuerberaterin');
+    expect(payload.officeLocation).toBe('Etage 3');
+    expect(payload.spouseName).toBe('Mark Fischer');
+    expect(payload.emailAddresses).toHaveLength(3);
+    expect(payload.mobilePhone).toBe('+49 170 1111111');
+    expect(payload.homePhones).toHaveLength(2);
+    expect(payload.businessPhones).toHaveLength(2);
+    expect(String(payload.personalNotes)).toContain('Weitere Rufnummern:');
+    expect(String(payload.personalNotes)).toContain('+49 175 6666666');
+    expect(String(payload.personalNotes)).toContain('Weitere E-Mail-Adressen: e4@test.de');
+
+    const vcard = contactsToVCard([contact]);
+    expect(vcard).toContain('NICKNAME:Lau');
+    expect(vcard).toContain('ROLE:Steuerberaterin');
+    expect(vcard).toContain('X-MS-SPOUSE:Mark Fischer');
+    expect(vcard).toContain('PREF');
+
+    const csv = contactsToOutlookCsv([contact]);
+    expect(csv).toContain('Nickname');
+    expect(csv).toContain('Profession');
+    expect(csv).toContain('Office Location');
+    expect(csv).toContain('Spouse');
+    expect(csv).toContain('E-mail 3 Address');
+    expect(csv).toContain('Home Street');
+
+    const merged = mergeContactWithOutlook(contact, {
+      id: 'oc-1',
+      displayName: 'Laura Fischer',
+      givenName: 'Laura',
+      surname: 'Fischer',
+    });
+    expect(merged.mergedPayload.nickName).toBe('Lau');
+    expect(merged.mergedPayload.profession).toBe('Steuerberaterin');
+    expect(merged.mergedPayload.officeLocation).toBe('Etage 3');
+    expect(merged.mergedPayload.spouseName).toBe('Mark Fischer');
+  });
+
+  // Prüft Haushalts-Tabellen mit gemeinsamem "Name", Outlook-CSV-Länderköpfe, "Tel:" im KV-Block und "other"-Adresse
+  it('handles household shared Name, Country/Region headers, Tel: KV label, and other-only address export', () => {
+    const hhHeaders = ['Name', 'Vname 1', 'geb 1', 'Vname 2', 'geb 2'];
+    const hhRows = [
+      hhHeaders,
+      ['Bauer', 'Nicolas', '01.02.1995', 'Anna', '03.04.1996'],
+    ];
+    const hhMap = suggestColumnMapping(hhHeaders, hhRows.slice(1), true);
+    expect(hhMap[0]).toBe('lastName');
+    const hhContacts = buildContactsFromTable(hhRows, hhMap, true, 'haushalt2.xlsx');
+    expect(hhContacts).toHaveLength(2);
+    expect(hhContacts[0].lastName).toBe('Bauer');
+    expect(hhContacts[1].lastName).toBe('Bauer');
+
+    const countryMap = suggestColumnMapping(
+      ['Business Country/Region', 'Home Country/Region', 'Land (Geschäftlich)'],
+      [['Germany', 'Germany', 'Deutschland']],
+      true,
+    );
+    expect(countryMap[0]).toBe('country');
+    expect(countryMap[1]).toBe('homeCountry');
+    expect(countryMap[2]).toBe('country');
+
+    const kvTel = parseUnstructuredTextHeuristic(
+      ['Vorname: Petra', 'Nachname: Wolf', 'Tel: +49 40 882210'].join('\n'),
+      'kv.txt',
+    );
+    expect(kvTel).toHaveLength(1);
+    expect(kvTel[0].phones).toEqual([{ number: '+49 40 882210', type: 'business' }]);
+
+    const otherOnly = normalizeContact({
+      firstName: 'Otto',
+      lastName: 'Anders',
+      addresses: [
+        { type: 'other', street: 'Nebenweg 7', postalCode: '12345', city: 'Bonn', country: 'DE' },
+      ],
+    });
+    const csvOther = contactsToOutlookCsv([otherOnly]);
+    expect(csvOther).toContain('Nebenweg 7');
+    expect(csvOther).toContain('Bonn');
+  });
+});
+
+

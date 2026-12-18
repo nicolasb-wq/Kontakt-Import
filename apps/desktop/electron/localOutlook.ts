@@ -183,9 +183,13 @@ function Convert-OutlookContactToObj($item) {
     givenName = if ($item.FirstName) { [string]$item.FirstName } else { $null }
     middleName = if ($item.MiddleName) { [string]$item.MiddleName } else { $null }
     surname = if ($item.LastName) { [string]$item.LastName } else { $null }
+    nickName = if ($item.NickName) { [string]$item.NickName } else { $null }
     companyName = if ($item.CompanyName) { [string]$item.CompanyName } else { $null }
     department = if ($item.Department) { [string]$item.Department } else { $null }
     jobTitle = if ($item.JobTitle) { [string]$item.JobTitle } else { $null }
+    profession = if ($item.Profession) { [string]$item.Profession } else { $null }
+    officeLocation = if ($item.OfficeLocation) { [string]$item.OfficeLocation } else { $null }
+    spouseName = if ($item.Spouse) { [string]$item.Spouse } else { $null }
     emailAddresses = $emails
     mobilePhone = if ($item.MobileTelephoneNumber) { [string]$item.MobileTelephoneNumber } else { $null }
     businessPhones = $businessPhones
@@ -218,22 +222,46 @@ function Apply-PayloadToContact($item, $p) {
   if (Has-Prop $p 'givenName') { $item.FirstName = Get-Str $p.givenName }
   if (Has-Prop $p 'middleName') { $item.MiddleName = Get-Str $p.middleName }
   if (Has-Prop $p 'surname') { $item.LastName = Get-Str $p.surname }
+  if (Has-Prop $p 'nickName') { try { $item.NickName = Get-Str $p.nickName } catch {} }
   if (Has-Prop $p 'displayName') {
     try { $item.FileAs = Get-Str $p.displayName } catch {}
   }
   if (Has-Prop $p 'companyName') { $item.CompanyName = Get-Str $p.companyName }
   if (Has-Prop $p 'department') { $item.Department = Get-Str $p.department }
   if (Has-Prop $p 'jobTitle') { $item.JobTitle = Get-Str $p.jobTitle }
+  if (Has-Prop $p 'profession') { try { $item.Profession = Get-Str $p.profession } catch {} }
+  if (Has-Prop $p 'officeLocation') { try { $item.OfficeLocation = Get-Str $p.officeLocation } catch {} }
+  if (Has-Prop $p 'spouseName') { try { $item.Spouse = Get-Str $p.spouseName } catch {} }
   if (Has-Prop $p 'businessHomePage') { $item.BusinessHomePage = Get-Str $p.businessHomePage }
   if (Has-Prop $p 'personalNotes') { $item.Body = Get-Str $p.personalNotes }
   if (Has-Prop $p 'mobilePhone') { $item.MobileTelephoneNumber = Get-Str $p.mobilePhone }
 
-  # Bis zu drei E-Mail-Slots aktualisieren oder bei Undo wieder leeren
+  # Bis zu drei E-Mail-Slots inklusive SMTP-Adresstyp und Anzeigename aktualisieren oder leeren
   if (Has-Prop $p 'emailAddresses') {
     $emArr = if ($null -eq $p.emailAddresses) { @() } else { @($p.emailAddresses) }
-    $item.Email1Address = if ($emArr.Count -ge 1 -and $null -ne $emArr[0] -and $emArr[0].address) { [string]$emArr[0].address } else { '' }
-    $item.Email2Address = if ($emArr.Count -ge 2 -and $null -ne $emArr[1] -and $emArr[1].address) { [string]$emArr[1].address } else { '' }
-    $item.Email3Address = if ($emArr.Count -ge 3 -and $null -ne $emArr[2] -and $emArr[2].address) { [string]$emArr[2].address } else { '' }
+    $fallbackName = Get-Str $p.displayName
+    # Alle drei Outlook-E-Mail-Slots (1..3) deterministisch setzen oder bei fehlendem Eintrag leeren
+    for ($slot = 1; $slot -le 3; $slot++) {
+      $entry = if ($emArr.Count -ge $slot) { $emArr[$slot - 1] } else { $null }
+      $addrVal = if ($null -ne $entry -and $entry.address) { [string]$entry.address } else { '' }
+      # Anzeigename nur bei befuellter Adresse setzen, sonst leer raeumen
+      $nameVal = if ($addrVal) { if ($entry.name) { [string]$entry.name } else { $fallbackName } } else { '' }
+      $typeVal = if ($addrVal) { 'SMTP' } else { '' }
+      # Passenden COM-Slot (Email1..Email3) befuellen; Schreibschutz bei Sondertypen defensiv abfangen
+      if ($slot -eq 1) {
+        $item.Email1Address = $addrVal
+        try { $item.Email1AddressType = $typeVal } catch {}
+        try { $item.Email1DisplayName = $nameVal } catch {}
+      } elseif ($slot -eq 2) {
+        $item.Email2Address = $addrVal
+        try { $item.Email2AddressType = $typeVal } catch {}
+        try { $item.Email2DisplayName = $nameVal } catch {}
+      } else {
+        $item.Email3Address = $addrVal
+        try { $item.Email3AddressType = $typeVal } catch {}
+        try { $item.Email3DisplayName = $nameVal } catch {}
+      }
+    }
   }
 
   # Geschaeftliche Telefonnummern (Slot 1 & 2) aktualisieren oder leeren

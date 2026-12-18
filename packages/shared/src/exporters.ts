@@ -53,6 +53,10 @@ function buildSingleVCard(c: Contact, version: VCardVersion = '3.0'): string {
     `N${utf8Param}:${escapeVCard(c.lastName)};${escapeVCard(c.firstName)};${escapeVCard(c.middleName ?? '')};${escapeVCard(c.title ?? '')};`,
     `FN${utf8Param}:${escapeVCard(c.displayName)}`,
   );
+  // Spitzname in vCard schreiben, sofern vorhanden
+  if (c.nickName) {
+    lines.push(`NICKNAME${utf8Param}:${escapeVCard(c.nickName)}`);
+  }
 
   // Firma & Abteilung nur schreiben, wenn mindestens eines der beiden Felder gesetzt ist
   if (c.company || c.department) {
@@ -64,16 +68,25 @@ function buildSingleVCard(c: Contact, version: VCardVersion = '3.0'): string {
   if (c.jobTitle) {
     lines.push(`TITLE${utf8Param}:${escapeVCard(c.jobTitle)}`);
   }
+  // Beruf / Beschäftigung als ROLE-Property ergänzen
+  if (c.profession) {
+    lines.push(`ROLE${utf8Param}:${escapeVCard(c.profession)}`);
+  }
+  // Ehepartner / Partner über Outlook-kompatibles X-MS-SPOUSE-Feld ausgeben
+  if (c.spouseName) {
+    lines.push(`X-MS-SPOUSE${utf8Param}:${escapeVCard(c.spouseName)}`);
+  }
 
-  // Alle E-Mail-Adressen anhängen (vCard 2.1 nutzt Parameter ohne TYPE=)
-  for (const e of c.emails) {
+  // Alle E-Mail-Adressen anhängen; erste Adresse explizit als PREF (Standard-E-Mail) markieren
+  c.emails.forEach((e, idx) => {
+    const isPref = idx === 0;
     // Versionsspezifisches Parameterformat für EMAIL wählen
     if (version === '2.1') {
-      lines.push(`EMAIL;INTERNET:${escapeVCard(e.address)}`);
+      lines.push(`EMAIL;${isPref ? 'PREF;' : ''}INTERNET:${escapeVCard(e.address)}`);
     } else {
-      lines.push(`EMAIL;TYPE=INTERNET:${escapeVCard(e.address)}`);
+      lines.push(`EMAIL;TYPE=${isPref ? 'PREF,' : ''}INTERNET:${escapeVCard(e.address)}`);
     }
-  }
+  });
 
   // Alle Telefonnummern mit passendem vCard-Typ-Tag schreiben
   for (const p of c.phones) {
@@ -99,9 +112,9 @@ function buildSingleVCard(c: Contact, version: VCardVersion = '3.0'): string {
     }
   }
 
-  // Adressen mit Typ und optionalem CHARSET=UTF-8 schreiben
+  // Adressen typgenau (HOME / WORK / POSTAL) und mit optionalem CHARSET=UTF-8 schreiben
   for (const a of c.addresses) {
-    const typeTag = a.type === 'home' ? 'HOME' : 'WORK';
+    const typeTag = a.type === 'home' ? 'HOME' : a.type === 'other' ? 'POSTAL' : 'WORK';
     const prefix = version === '2.1' ? `ADR;${typeTag};CHARSET=UTF-8` : `ADR;TYPE=${typeTag}`;
     lines.push(
       `${prefix}:;;${escapeVCard(a.street ?? '')};${escapeVCard(a.city ?? '')};${escapeVCard(a.state ?? '')};${escapeVCard(a.postalCode ?? '')};${escapeVCard(a.country ?? '')}`,
@@ -246,11 +259,16 @@ export function contactsToOutlookCsv(contacts: Contact[]): string {
     'First Name',
     'Middle Name',
     'Last Name',
+    'Nickname',
     'Company',
     'Department',
     'Job Title',
+    'Profession',
+    'Office Location',
+    'Spouse',
     'E-mail Address',
     'E-mail 2 Address',
+    'E-mail 3 Address',
     'Mobile Phone',
     'Business Phone',
     'Home Phone',
@@ -259,6 +277,11 @@ export function contactsToOutlookCsv(contacts: Contact[]): string {
     'Business City',
     'Business State',
     'Business Country/Region',
+    'Home Street',
+    'Home Postal Code',
+    'Home City',
+    'Home State',
+    'Home Country/Region',
     'Web Page',
     'Birthday',
     'Categories',
@@ -267,11 +290,14 @@ export function contactsToOutlookCsv(contacts: Contact[]): string {
 
   // Jeden Kontakt auf die festen Outlook-CSV-Spalten abbilden
   const rows = contacts.map((c) => {
-    // Passende Telefonnummern je Typ und bevorzugte Geschäftsadresse heraussuchen
+    // Passende Telefonnummern je Typ sowie Geschäfts-/Sonstige- und Privatadresse heraussuchen
     const mobile = c.phones.find((p) => p.type === 'mobile')?.number ?? '';
     const business = c.phones.find((p) => p.type === 'business')?.number ?? '';
     const home = c.phones.find((p) => p.type === 'home')?.number ?? '';
-    const addr = c.addresses.find((a) => a.type === 'business') ?? c.addresses[0];
+    const bizAddr =
+      c.addresses.find((a) => a.type === 'business') ??
+      c.addresses.find((a) => a.type === 'other');
+    const homeAddr = c.addresses.find((a) => a.type === 'home');
 
     // Alle Spaltenwerte der Zeile RFC-4180-konform maskieren und mit Komma verketten
     return [
@@ -279,19 +305,29 @@ export function contactsToOutlookCsv(contacts: Contact[]): string {
       c.firstName,
       c.middleName ?? '',
       c.lastName,
+      c.nickName ?? '',
       c.company ?? '',
       c.department ?? '',
       c.jobTitle ?? '',
+      c.profession ?? '',
+      c.officeLocation ?? '',
+      c.spouseName ?? '',
       c.emails[0]?.address ?? '',
       c.emails[1]?.address ?? '',
+      c.emails[2]?.address ?? '',
       mobile,
       business,
       home,
-      addr?.street ?? '',
-      addr?.postalCode ?? '',
-      addr?.city ?? '',
-      addr?.state ?? '',
-      addr?.country ?? '',
+      bizAddr?.street ?? '',
+      bizAddr?.postalCode ?? '',
+      bizAddr?.city ?? '',
+      bizAddr?.state ?? '',
+      bizAddr?.country ?? '',
+      homeAddr?.street ?? '',
+      homeAddr?.postalCode ?? '',
+      homeAddr?.city ?? '',
+      homeAddr?.state ?? '',
+      homeAddr?.country ?? '',
       c.website ?? '',
       c.birthday ?? '',
       c.categories.join(';'),
@@ -379,28 +415,42 @@ export function contactsToGoogleCsv(contacts: Contact[]): string {
 export function contactsToExcelBuffer(contacts: Contact[]): Uint8Array {
   // Kontakte in deutschsprachige Spaltenobjekte für die Excel-Ausgabe umwandeln
   const data = contacts.map((c) => {
-    // Primäre Rufnummer je Kategorie und bevorzugte Adresse für die Tabellenzeile wählen
+    // Primäre Rufnummer je Kategorie sowie Geschäfts-/Sonstige- und Privatadresse für die Tabellenzeile wählen
     const mobile = c.phones.find((p) => p.type === 'mobile')?.number ?? '';
     const business = c.phones.find((p) => p.type === 'business')?.number ?? '';
     const home = c.phones.find((p) => p.type === 'home')?.number ?? '';
-    const addr = c.addresses.find((a) => a.type === 'business') ?? c.addresses[0];
+    const bizAddr =
+      c.addresses.find((a) => a.type === 'business') ??
+      c.addresses.find((a) => a.type === 'other');
+    const homeAddr = c.addresses.find((a) => a.type === 'home');
     return {
       Anrede: c.title ?? '',
       Vorname: c.firstName,
       Zweitname: c.middleName ?? '',
       Nachname: c.lastName,
+      Spitzname: c.nickName ?? '',
       Firma: c.company ?? '',
       Abteilung: c.department ?? '',
       Position: c.jobTitle ?? '',
+      'Beruf / Beschäftigung': c.profession ?? '',
+      'Büro / Standort': c.officeLocation ?? '',
+      'Ehepartner / Partner': c.spouseName ?? '',
       'E-Mail': c.emails[0]?.address ?? '',
       'E-Mail 2': c.emails[1]?.address ?? '',
+      'E-Mail 3': c.emails[2]?.address ?? '',
       Mobil: mobile,
       'Telefon Geschäftlich': business,
       'Telefon Privat': home,
-      Straße: addr?.street ?? '',
-      PLZ: addr?.postalCode ?? '',
-      Stadt: addr?.city ?? '',
-      Land: addr?.country ?? '',
+      Straße: bizAddr?.street ?? '',
+      PLZ: bizAddr?.postalCode ?? '',
+      Stadt: bizAddr?.city ?? '',
+      Bundesland: bizAddr?.state ?? '',
+      Land: bizAddr?.country ?? '',
+      'Privatstraße': homeAddr?.street ?? '',
+      'PLZ privat': homeAddr?.postalCode ?? '',
+      'Ort privat': homeAddr?.city ?? '',
+      'Bundesland privat': homeAddr?.state ?? '',
+      'Land privat': homeAddr?.country ?? '',
       Website: c.website ?? '',
       Geburtstag: c.birthday ?? '',
       Kategorien: c.categories.join('; '),
@@ -601,16 +651,53 @@ export function toGraphContactPayload(
     new Set([...contact.categories, ...extraCategories].map((c) => c.trim()).filter(Boolean)),
   );
 
-  // Mobil-, Geschäfts- und Privatnummern nach Microsoft-Graph-Limits (max. 2 je Liste) aufteilen
-  const mobilePhone = contact.phones.find((p) => p.type === 'mobile')?.number;
-  const businessPhones = contact.phones
+  // Alle Mobil-, Geschäfts- und Privatnummern nach Typ sortiert einsammeln
+  const allMobiles = contact.phones
+    .filter((p) => p.type === 'mobile')
+    .map((p) => p.number);
+  const rawBusiness = contact.phones
     .filter((p) => p.type === 'business' || p.type === 'other')
-    .map((p) => p.number)
-    .slice(0, 2);
-  const homePhones = contact.phones
+    .map((p) => p.number);
+  const rawHome = contact.phones
     .filter((p) => p.type === 'home')
-    .map((p) => p.number)
-    .slice(0, 2);
+    .map((p) => p.number);
+
+  // Erste Mobilnummer belegt das primäre mobilePhone-Feld, weitere wandern in freie Graph-Slots
+  const mobilePhone = allMobiles[0];
+  const businessPhones = rawBusiness.slice(0, 2);
+  const homePhones = rawHome.slice(0, 2);
+  const overflowPhones: string[] = [...rawBusiness.slice(2), ...rawHome.slice(2)];
+
+  // Zusätzliche Mobilnummern verlustfrei in freie Privat-/Geschäfts-Slots (max. 2 je Liste) oder Notizen einordnen
+  for (const extraMobile of allMobiles.slice(1)) {
+    // Freien Platz zuerst im Privat-Array nutzen, danach im Geschäfts-Array, sonst in den Überlauf aufnehmen
+    if (homePhones.length < 2) {
+      homePhones.push(extraMobile);
+    } else if (businessPhones.length < 2) {
+      businessPhones.push(extraMobile);
+    } else {
+      overflowPhones.push(extraMobile);
+    }
+  }
+
+  // Überzählige E-Mail-Adressen ab der 4. Adresse sichern, da Microsoft Graph maximal 3 speichert
+  const overflowEmails = contact.emails.slice(3).map((e) => e.address);
+
+  // Vorhandene Notizen um nicht direkt in Graph abbildbare Überlauf-Nummern und -Adressen ergänzen
+  const noteLines: string[] = [];
+  // Bestehenden Notiztext als erste Zeile beibehalten
+  if (contact.notes) {
+    noteLines.push(contact.notes);
+  }
+  // Zusätzliche Rufnummern oberhalb der Graph-Slotgrenzen anhängen
+  if (overflowPhones.length > 0) {
+    noteLines.push(`Weitere Rufnummern: ${overflowPhones.join(', ')}`);
+  }
+  // Zusätzliche E-Mail-Adressen ab der 4. Adresse in den Notizen sichern
+  if (overflowEmails.length > 0) {
+    noteLines.push(`Weitere E-Mail-Adressen: ${overflowEmails.join(', ')}`);
+  }
+  const personalNotes = noteLines.length > 0 ? noteLines.join('\n') : undefined;
 
   // Erste Adresse pro Adresstyp auswählen
   const businessAddress = contact.addresses.find((a) => a.type === 'business');
@@ -634,11 +721,15 @@ export function toGraphContactPayload(
     givenName: contact.firstName || undefined,
     middleName: contact.middleName || undefined,
     surname: contact.lastName || undefined,
+    nickName: contact.nickName || undefined,
     displayName: contact.displayName,
     companyName: contact.company || undefined,
     department: contact.department || undefined,
     jobTitle: contact.jobTitle || undefined,
-    // Maximal 3 E-Mail-Adressen an Microsoft Graph übergeben (API-Limit)
+    profession: contact.profession || undefined,
+    officeLocation: contact.officeLocation || undefined,
+    spouseName: contact.spouseName || undefined,
+    // Maximal 3 E-Mail-Adressen an Microsoft Graph übergeben (API-Limit); weitere stehen in personalNotes
     emailAddresses: contact.emails.slice(0, 3).map((e) => ({
       address: e.address,
       name: e.name || contact.displayName,
@@ -651,7 +742,7 @@ export function toGraphContactPayload(
     otherAddress: formatAddr(otherAddress),
     businessHomePage: contact.website || undefined,
     birthday: contact.birthday ? `${contact.birthday}T00:00:00Z` : undefined,
-    personalNotes: contact.notes || undefined,
+    personalNotes,
     categories,
   };
 

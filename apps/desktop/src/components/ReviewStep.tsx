@@ -172,11 +172,15 @@ export function ReviewStep({
     // Suchfilter anwenden oder flache Kopie aller Kontakte anlegen, damit .sort() nicht den State mutiert
     const list = q
       ? contacts.filter((c) => {
-          // Alle durchsuchbaren Textfelder inklusive E-Mails, Telefonnummern und Kategorien bündeln
+          // Alle durchsuchbaren Textfelder inklusive Beruf, Spitzname, Büro, E-Mails, Telefonnummern und Kategorien bündeln
           const hay = [
             c.displayName,
+            c.nickName,
             c.company,
             c.jobTitle,
+            c.profession,
+            c.officeLocation,
+            c.spouseName,
             c.sourceFile,
             // E-Mail-Adressen für die Volltextsuche extrahieren
             ...c.emails.map((e) => e.address),
@@ -259,11 +263,10 @@ export function ReviewStep({
           {c.title ? `${c.title} ` : ''}
           {c.displayName}
         </div>
-        {/* Optionale Berufsbezeichnung und Abteilung als Unterzeile einblenden */}
-        {c.jobTitle && (
+        {/* Optionale Position, Beruf/Beschäftigung und Abteilung als Unterzeile einblenden */}
+        {(c.jobTitle || c.profession || c.department) && (
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            {c.jobTitle}
-            {c.department ? ` · ${c.department}` : ''}
+            {[c.jobTitle, c.profession, c.department].filter(Boolean).join(' · ')}
           </div>
         )}
         <div className="mt-0.5 text-[11px] text-slate-400">{c.sourceFile}</div>

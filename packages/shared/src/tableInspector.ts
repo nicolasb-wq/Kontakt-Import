@@ -9,7 +9,12 @@
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import { decodeTextBuffer } from './encoding.js';
-import { isValidEmail, normalizeBirthday, normalizeContact } from './normalize.js';
+import {
+  cleanUrlCell,
+  extractEmailsFromCell,
+  normalizeBirthday,
+  normalizeContact,
+} from './normalize.js';
 import type {
   Contact,
   ContactAddress,
@@ -39,8 +44,11 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'vor',
     'vorn',
     'vn',
+    'rufname',
+    'first',
     'first name',
     'firstname',
+    'given',
     'given name',
     'givenname',
   ],
@@ -61,7 +69,9 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'famname',
     'fam name',
     'familienname',
+    'geburtsname',
     'zuname',
+    'last',
     'last name',
     'lastname',
     'surname',
@@ -80,19 +90,37 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'ansprechpartner',
     'file as',
   ],
+  nickName: [
+    'spitzname',
+    'nickname',
+    'nick',
+    'alias',
+    'kurzname',
+  ],
   company: [
     'firma',
     'fa',
     'firmenname',
+    'firmenbezeichnung',
     'kundenname',
     'unternehmen',
     'organisation',
+    'kanzlei',
+    'praxis',
+    'verein',
+    'institution',
+    'dienststelle',
+    'behörde',
+    'behoerde',
     'company',
     'organization',
     'org',
     'betrieb',
     'arbg',
     'arbeitgeber',
+    'employer',
+    'firm',
+    'business name',
     'organization 1 name',
     'organization name',
     'account name',
@@ -102,6 +130,12 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'abt',
     'department',
     'bereich',
+    'fachbereich',
+    'referat',
+    'dezernat',
+    'team',
+    'division',
+    'unit',
     'organization 1 department',
     'organization department',
   ],
@@ -109,6 +143,8 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'position',
     'pos',
     'beruf',
+    'stellung',
+    'stelle',
     'taetigkeit',
     'tätigkeit',
     'funktion',
@@ -120,6 +156,42 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'organization 1 title',
     'organization title',
   ],
+  profession: [
+    'beschäftigung',
+    'beschaeftigung',
+    'erwerbstätigkeit',
+    'erwerbstaetigkeit',
+    'berufsstand',
+    'berufsbezeichnung',
+    'tätigkeitsbereich',
+    'taetigkeitsbereich',
+    'gewerbe',
+    'profession',
+    'occupation',
+  ],
+  officeLocation: [
+    'bürostandort',
+    'buerostandort',
+    'standort',
+    'dienstsitz',
+    'büroort',
+    'bueroort',
+    'raum',
+    'zimmer',
+    'office',
+    'office location',
+  ],
+  spouseName: [
+    'ehepartner',
+    'partner',
+    'partnerin',
+    'ehefrau',
+    'ehemann',
+    'lebenspartner',
+    'lebenspartnerin',
+    'spouse',
+    'spouse name',
+  ],
   email: [
     'e-mail',
     'e mail',
@@ -129,7 +201,28 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'e-mail-adresse 1',
     'e mail adresse 1',
     'mailadresse',
+    'mail adr',
     'mail',
+    'mail privat',
+    'e-mail privat',
+    'e mail privat',
+    'email privat',
+    'privatmail',
+    'privat mail',
+    'geschäftsmail',
+    'geschaeftsmail',
+    'kundenmail',
+    'kontaktmail',
+    'firmenmail',
+    'dienstmail',
+    'mail geschäftlich',
+    'mail geschaeftlich',
+    'mail gesch',
+    'e adr',
+    'eadr',
+    'e post',
+    'epost',
+    'elektronische post',
     'em',
     'e m',
     'email address',
@@ -144,6 +237,10 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'e-mail 2',
     'e mail 2',
     'email 2',
+    'mail 2',
+    'e-mail-adresse 2',
+    'e mail adresse 2',
+    'mailadresse 2',
     'e mail 2 value',
     'email 2 value',
     'weitere e-mail',
@@ -151,9 +248,27 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'secondary email',
     'private email',
   ],
+  email3: [
+    'e-mail 3',
+    'e mail 3',
+    'email 3',
+    'mail 3',
+    'e-mail-adresse 3',
+    'e mail adresse 3',
+    'mailadresse 3',
+    'e mail 3 value',
+    'email 3 value',
+    'dritte e-mail',
+    'dritte e mail',
+  ],
   mobile: [
     'mob',
     'mobil',
+    'mobil tel',
+    'telefon mobil',
+    'tel mobil',
+    'tel m',
+    'telm',
     'mobilnummer',
     'mobilnr',
     'handy',
@@ -161,7 +276,9 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'handynummer',
     'funk',
     'funknummer',
+    'funktelefon',
     'mobiltelefon',
+    'whatsapp',
     'mobile',
     'mobile phone',
     'cell',
@@ -173,9 +290,15 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
   businessPhone: [
     'telefon',
     'telefonnummer',
+    'rufnummer',
+    'rufnr',
     'telnr',
     'tel nr',
     'tel',
+    'tel 1',
+    'tel 2',
+    'telefon 1',
+    'telefon 2',
     'fon',
     'durchwahl',
     'dw',
@@ -183,6 +306,10 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'telg',
     'tel g',
     'tel gesch',
+    'tel dienst',
+    'telefon dienstlich',
+    'diensttelefon',
+    'zentrale',
     'telefon geschäftlich',
     'telefon geschaeftlich',
     'geschäftstelefon',
@@ -198,6 +325,8 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'phone 2 value',
     'direct phone',
     'fax',
+    'faxnr',
+    'faxnummer',
     'telefax',
   ],
   homePhone: [
@@ -205,10 +334,18 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'telp',
     'tel p',
     'tel priv',
+    'tel privat',
+    'privat tel',
+    'privat telefon',
     'telefon privat',
     'privattelefon',
+    'privat nr',
+    'privatnummer',
+    'festnetz privat',
+    'rufnummer privat',
     'privat',
     'home phone',
+    'home tel',
     'private phone',
   ],
   street: [
@@ -216,16 +353,29 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'straße',
     'strasse',
     'str hnr',
+    'str nr',
+    'straße nr',
+    'strasse nr',
     'hnr',
     'hausnr',
     'hausnummer',
     'anschrift',
     'adresse',
+    'geschäftsadresse',
+    'geschaeftsadresse',
+    'firmenadresse',
+    'büroadresse',
+    'bueroadresse',
+    'adresse geschäftlich',
+    'adresse geschaeftlich',
+    'straße geschäftlich',
+    'strasse geschäftlich',
+    'str gesch',
+    'str g',
     'street',
     'address',
     'geschäftsadresse straße',
     'business street',
-    'home street',
     'address 1 street',
     'address 1 formatted',
     'street address',
@@ -239,7 +389,6 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'zipcode',
     'zip code',
     'business postal code',
-    'home postal code',
     'address 1 postal code',
   ],
   city: [
@@ -249,7 +398,6 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'city',
     'town',
     'business city',
-    'home city',
     'address 1 city',
   ],
   state: [
@@ -265,10 +413,65 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'land',
     'lkz',
     'staat',
+    'nation',
+    'länderkürzel',
+    'laenderkuerzel',
     'country',
-    'country/region',
+    'country region',
     'business country',
+    'business country region',
     'address 1 country',
+  ],
+  homeStreet: [
+    'privatadresse',
+    'privatanschrift',
+    'wohnadresse',
+    'wohnanschrift',
+    'privatstraße',
+    'privatstrasse',
+    'privatstr',
+    'wohnstraße',
+    'wohnstrasse',
+    'wohnstr',
+    'straße privat',
+    'strasse privat',
+    'str privat',
+    'str p',
+    'adresse privat',
+    'anschrift privat',
+    'hausnr privat',
+    'hnr privat',
+    'home street',
+    'home address',
+  ],
+  homePostalCode: [
+    'plz privat',
+    'privat plz',
+    'plz p',
+    'wohnplz',
+    'postleitzahl privat',
+    'home postal code',
+    'home zip',
+  ],
+  homeCity: [
+    'ort privat',
+    'stadt privat',
+    'privatort',
+    'ort p',
+    'home city',
+    'home town',
+  ],
+  homeState: [
+    'bundesland privat',
+    'region privat',
+    'home state',
+    'home region',
+  ],
+  homeCountry: [
+    'land privat',
+    'staat privat',
+    'home country',
+    'home country region',
   ],
   website: [
     'website',
@@ -287,12 +490,17 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
     'geb dat',
     'gebdatum',
     'geb datum',
+    'geboren',
+    'geboren am',
+    'geb am',
     'geburtsdat',
     'geburtsdatum',
     'geburtstag',
     'birthday',
+    'bday',
     'dob',
     'date of birth',
+    'birth date',
   ],
   notes: [
     'notizen',
@@ -346,6 +554,7 @@ const PERSON_CORE_FIELDS = new Set<MappableField>([
   'title',
   'birthday',
   'jobTitle',
+  'profession',
 ]);
 
 /** Zerlegte Informationen einer Tabellenüberschrift inklusive optionaler Personennummer. */
@@ -363,7 +572,7 @@ export interface TablePersonGroups {
 }
 
 /**
- * Zerlegt Spaltennamen wie "Vname 1", "geb. 2", "Beruf_1", "Person 2 Vorname"
+ * Zerlegt Spaltennamen wie "Vname 1", "geb. 2", "Beruf_1", "Mail (privat)", "E-Mail (1)", "Name (2)"
  * in den normalisierten Basisnamen und optionalen Personen-Index.
  * @param rawHeader Rohe Spaltenüberschrift.
  * @returns Normalisierter Gesamtname, Basisname und optionaler Personen-Index (1–9).
@@ -372,7 +581,7 @@ export function parseHeaderIndex(rawHeader: string): ParsedHeaderInfo {
   const normalizedFull = rawHeader
     .trim()
     .toLowerCase()
-    .replace(/[._/-]+/g, ' ')
+    .replace(/[._/\\():;,\[\]#-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -658,24 +867,118 @@ export function isCurrencyOrNumericCodeValue(raw: string): boolean {
   return false;
 }
 
+/** Begriffe, die auf Bank-, Steuer-, Vertrags- oder Aktennummern statt auf Rufnummern hindeuten. */
+const NON_PHONE_KEYWORD_REGEX =
+  /\b(?:vertrag|vertragsnr|vertragsnummer|police|policenr|policennr|konto|ktonr|kto|iban|bic|blz|steuer|steuernr|ust|rechnung|rechnungsnr|fonds|aktenzeichen|sf[\s-]?nr)\b/i;
+
 /**
- * Prüft, ob ein Zellwert für eine Telefon-Spalte unzulässige Nicht-Rufnummern enthält
- * (z. B. IBAN, Datum, Währungsbetrag oder Buchstabenfolgen wie "Vertrag Nr. 1234567").
- * Erlaubt bleiben explizite `tel:`- und `ext.`-Markierungen.
+ * Extrahiert eine oder mehrere gültige Rufnummern aus einem Tabellenzellwert.
+ * Unterstützt Mehrfachnummern (z. B. `;`, `,`, `oder`, ` / `), entfernt bekannte Labels
+ * wie `Handy:` oder `(privat)`, ergänzt bei Mobilnummern fehlende führende Nullen (Excel)
+ * und filtert IBANs, Datumsangaben, Beträge sowie Vertragstexte zuverlässig heraus.
  * @param raw Roher Zellinhalt aus einer Telefon-Spalte.
- * @returns `true`, wenn der Wert verworfen werden muss.
+ * @param defaultType Standard-Telefontyp der zugeordneten Spalte.
+ * @returns Liste erkannter, innerhalb der Zelle deduplizierter Rufnummern.
  */
-function isInvalidPhoneCell(raw: string): boolean {
-  if (isIbanValue(raw) || isDateLikeValue(raw) || isCurrencyOrNumericCodeValue(raw)) {
-    return true;
-  }
+export function extractPhonesFromCell(
+  raw: string,
+  defaultType: ContactPhone['type'] = 'business',
+): ContactPhone[] {
   const trimmed = raw.trim();
-  if (!trimmed) return true;
-  // Erlaubte Präfixe/Durchwahlhinweise (`tel:`, `ext.`) vor Buchstabenprüfung herausrechnen
-  const withoutAllowedPrefix = trimmed
-    .replace(/\btel:\s*/gi, '')
-    .replace(/\bext\.?\s*/gi, '');
-  return /[a-zäöüß]{2,}/i.test(withoutAllowedPrefix);
+  // Leere Zellen oder eindeutige Vertrags-/Finanzwerte sofort abweisen
+  if (!trimmed) return [];
+  if (isIbanValue(trimmed) || isDateLikeValue(trimmed) || isCurrencyOrNumericCodeValue(trimmed)) {
+    return [];
+  }
+  if (NON_PHONE_KEYWORD_REGEX.test(trimmed)) {
+    return [];
+  }
+
+  // Zellwert an sicheren Trennern (Semikolon, Komma, Zeilenumbruch, Pipe, "oder"/"und") teilen
+  const primaryParts = trimmed.split(/[;,\r\n|]+|\s+(?:oder|und|bzw\.?|or|and)\s+/i);
+  const rawSegments: string[] = [];
+
+  // Schrägstrich mit Leerzeichen (" / ") nur trennen, wenn jede Seite eine vollständige Nummer (>= 7 Ziffern) ergibt
+  for (const part of primaryParts) {
+    const cleanPart = part.trim();
+    if (!cleanPart) continue;
+    if (/\s+\/\s+/.test(cleanPart)) {
+      const slashParts = cleanPart.split(/\s+\/\s+/).map((s) => s.trim()).filter(Boolean);
+      const allFullNumbers =
+        slashParts.length > 1 &&
+        slashParts.every((sp) => sp.replace(/\D/g, '').length >= 7);
+      if (allFullNumbers) {
+        rawSegments.push(...slashParts);
+      } else {
+        rawSegments.push(cleanPart);
+      }
+    } else {
+      rawSegments.push(cleanPart);
+    }
+  }
+
+  const results: ContactPhone[] = [];
+  const seenDigits = new Set<string>();
+
+  // Jedes Teilsegment einzeln klassifizieren, bereinigen und validieren
+  for (const seg of rawSegments) {
+    // Typ aus explizitem Textzusatz im Zellwert ableiten, sonst Spaltentyp beibehalten
+    let phoneType: ContactPhone['type'] = defaultType;
+    if (/\b(?:mobil|handy|cell|funk)\b/i.test(seg)) {
+      phoneType = 'mobile';
+    } else if (/\b(?:privat|home)\b/i.test(seg)) {
+      phoneType = 'home';
+    } else if (
+      /\b(?:gesch(?:äft(?:lich)?|aeft(?:lich)?)|büro|buero|work|office|fax|telefax)\b/i.test(seg)
+    ) {
+      phoneType = 'business';
+    }
+
+    // Durchwahl-Anhängsel ("ext. 42", "dw 12") sowie bekannte Labels und Text-Klammerzusätze entfernen
+    const cleanedSeg = seg
+      .replace(/\b(?:ext\.?|dw|durchwahl)\s*[:.]?\s*\d{1,5}\b/gi, ' ')
+      .replace(/\([^)]*[a-zäöüß][^)]*\)/gi, ' ')
+      .replace(
+        /\b(?:tel(?:efon)?|phone|fon|mob(?:il)?|handy|cell|funk|priv(?:at)?|home|gesch(?:äft(?:lich)?|aeft(?:lich)?)|büro|buero|work|office|fax|telefax|ruf(?:nr|nummer)?|nr|nummer)\s*[:.]?/gi,
+        ' ',
+      )
+      .trim();
+
+    // Verbleiben nach dem Bereinigen unbekannte Wörter (z. B. "Projekt 1234567"), Segment verwerfen
+    if (!cleanedSeg || /[a-zäöüß]{2,}/i.test(cleanedSeg)) {
+      continue;
+    }
+
+    // Rufnummern-Abschnitte inklusive Vorwahlzeichen aus dem bereinigten Text herauslösen
+    const candidates = cleanedSeg.match(/(?:\+\s*\d|\(\s*\+?\d|\d)[\d\s()./-]{5,}\d/g) ?? [];
+    for (const candRaw of candidates) {
+      let cand = candRaw.trim();
+      // Einzelne Teilkandidaten erneut gegen IBAN-, Datums- und Währungsregeln prüfen
+      if (isIbanValue(cand) || isDateLikeValue(cand) || isCurrencyOrNumericCodeValue(cand)) {
+        continue;
+      }
+      let digits = cand.replace(/\D/g, '');
+      // Zu kurze oder zu lange Ziffernfolgen (keine echte Rufnummer) überspringen
+      if (digits.length < 7 || digits.length > 15) {
+        continue;
+      }
+      // Durch Excel abgeschnittene führende Null bei deutschen Mobilnummern (15x/16x/17x) wiederherstellen
+      if (
+        (phoneType === 'mobile' || defaultType === 'mobile') &&
+        !/^(?:\+|00|0|\(\s*0|\(\s*\+)/.test(cand) &&
+        /^1[567]\d{8,9}$/.test(digits)
+      ) {
+        cand = `0${cand}`;
+        digits = `0${digits}`;
+      }
+      // Doppelte Rufnummern innerhalb derselben Zelle nicht mehrfach ablegen
+      if (seenDigits.has(digits)) continue;
+      seenDigits.add(digits);
+      results.push({ number: cand, type: phoneType });
+    }
+  }
+
+  return results;
 }
 
 /**
@@ -717,21 +1020,92 @@ function matchNormalizedAlias(candidate: string): MappableField {
     }
   }
 
-  // Teilübereinstimmungen inkl. deutscher Abkürzungen (strikt mit Wortgrenzen gegen Fehlzuordnungen)
-  // Sekundäre E-Mail-Spalte vor primärer E-Mail prüfen
-  if (candidate.includes('e mail 2') || candidate.includes('email 2')) {
-    return 'email2';
+  // 1) E-Mail-Felder (email3 -> email2 -> email) VOR Telefon und Adresse prüfen,
+  // damit z. B. "Mail privat" oder "Privatmail" niemals bei homePhone landet
+  const isNonEmailMailHeader = /\b(?:mailing\s*list|mailings|mailbox)\b/.test(candidate);
+  if (!isNonEmailMailHeader) {
+    if (
+      candidate.includes('e mail 3') ||
+      candidate.includes('email 3') ||
+      candidate.includes('mail 3') ||
+      candidate.includes('e mail adresse 3') ||
+      candidate.includes('emailadresse 3') ||
+      /dritt.*mail/.test(candidate)
+    ) {
+      return 'email3';
+    }
+    if (
+      candidate.includes('e mail 2') ||
+      candidate.includes('email 2') ||
+      candidate.includes('mail 2') ||
+      candidate.includes('e mail adresse 2') ||
+      candidate.includes('emailadresse 2') ||
+      /zweit.*mail|alternativ.*mail|ersatz.*mail/.test(candidate)
+    ) {
+      return 'email2';
+    }
+    if (
+      candidate.includes('e mail') ||
+      candidate.includes('email') ||
+      candidate.includes('mailadr') ||
+      candidate.includes('e post') ||
+      candidate.includes('epost') ||
+      candidate.includes('e adr') ||
+      /\bmail\b/.test(candidate) ||
+      /(?:privat|gesch(?:äft|aeft)|dienst|büro|buero|firmen|kunden|kontakt|haupt|arbeit|work|home|business|office)mail/.test(
+        candidate,
+      )
+    ) {
+      return 'email';
+    }
   }
-  // Primäre E-Mail-Spalten anhand typischer Schreibweisen erkennen
+
+  // 2) Website-/URL-Spalten VOR Adressen prüfen ("Webadresse" / "Internetadresse" -> website)
   if (
-    candidate.includes('e mail') ||
-    candidate.includes('email') ||
-    candidate.includes('mailadr') ||
-    candidate === 'mail'
+    candidate.includes('homepage') ||
+    candidate.includes('website') ||
+    candidate.includes('webseite') ||
+    candidate.includes('webadresse') ||
+    candidate.includes('internetadresse') ||
+    /\burl\b/.test(candidate)
   ) {
-    return 'email';
+    return 'website';
   }
-  // Vornamen-Spalten inklusive deutscher Kurzformen ("vorn", "vname") zuordnen
+
+  // 3) Explizite Privat-/Wohnadressen VOR Telefonnummern prüfen ("Privatadresse", "Straße privat" -> homeStreet)
+  const isExplicitHomeAddr =
+    candidate !== 'wohnort' &&
+    (/\b(?:privat|home|wohn)\b/.test(candidate) ||
+      /(?:privat|wohn)(?:adr|anschr|str|plz|ort|stadt|land|bundesl)/.test(candidate));
+  if (isExplicitHomeAddr) {
+    if (candidate.includes('plz') || candidate.includes('postl') || candidate.includes('zip')) {
+      return 'homePostalCode';
+    }
+    if (candidate.includes('bundesland') || /\bstate\b/.test(candidate)) {
+      return 'homeState';
+    }
+    if (/\bland\b/.test(candidate) || candidate.includes('country')) {
+      return 'homeCountry';
+    }
+    if (candidate.includes('ort') || candidate.includes('stadt') || candidate.includes('city')) {
+      return 'homeCity';
+    }
+    if (
+      candidate.includes('straß') ||
+      candidate.includes('strass') ||
+      candidate.includes('hausnr') ||
+      candidate.includes('hausnummer') ||
+      candidate.includes('anschrift') ||
+      candidate.includes('adresse') ||
+      candidate.includes('address') ||
+      /\bstr\b/.test(candidate) ||
+      /\badr\b/.test(candidate)
+    ) {
+      return 'homeStreet';
+    }
+  }
+
+  // 4) Personenbezogene Namens- und Beziehungsfelder zuordnen
   if (
     candidate.includes('vorname') ||
     candidate.includes('vname') ||
@@ -740,7 +1114,6 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'firstName';
   }
-  // Nachnamen-/Familiennamen-Spalten zuordnen
   if (
     candidate.includes('nachname') ||
     candidate.includes('nname') ||
@@ -749,7 +1122,37 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'lastName';
   }
-  // Jobtitel / Position VOR allgemeinem Titel/Anrede prüfen ("Jobtitel" -> jobTitle, nicht title)
+  if (
+    candidate.includes('spitzname') ||
+    candidate.includes('nickname') ||
+    /\bnick\b/.test(candidate)
+  ) {
+    return 'nickName';
+  }
+  if (
+    candidate.includes('ehepartner') ||
+    candidate.includes('lebenspartner') ||
+    /\bspouse\b/.test(candidate) ||
+    candidate === 'partner' ||
+    candidate.startsWith('partner ')
+  ) {
+    return 'spouseName';
+  }
+
+  // 5) Beruf/Beschäftigung (`profession`) und Position/Jobtitel (`jobTitle`) getrennt erkennen
+  if (
+    candidate.includes('beschäftig') ||
+    candidate.includes('beschaeftig') ||
+    candidate.includes('erwerbstätig') ||
+    candidate.includes('erwerbstaetig') ||
+    candidate.includes('berufsstand') ||
+    candidate.includes('profession') ||
+    candidate.includes('occupation') ||
+    candidate.includes('gewerbe')
+  ) {
+    return 'profession';
+  }
+  // Jobtitel / Position VOR allgemeinem Titel/Anrede prüfen ("Jobtitel" -> jobTitle, nicht title; "Beruf 1" bleibt jobTitle)
   if (
     candidate.includes('jobtitel') ||
     candidate.includes('job title') ||
@@ -776,7 +1179,22 @@ function matchNormalizedAlias(candidate: string): MappableField {
   if (candidate.includes('abteilung') || candidate === 'abt' || candidate.startsWith('abt ')) {
     return 'department';
   }
-  // Mobiltelefon strikt mit Wortgrenze und Ausschluss von "Immobilien" erkennen
+  // Bürostandort / Arbeitsort für Outlook-Feld officeLocation erkennen
+  if (
+    candidate.includes('büroort') ||
+    candidate.includes('bueroort') ||
+    candidate.includes('bürostandort') ||
+    candidate.includes('buerostandort') ||
+    candidate.includes('office location') ||
+    candidate.includes('officelocation') ||
+    candidate.includes('arbeitsort') ||
+    candidate.includes('standort') ||
+    /\bbüro\b|\bbuero\b|\bzimmer\b|\braum\b|\betage\b/.test(candidate)
+  ) {
+    return 'officeLocation';
+  }
+
+  // 6) Mobiltelefon strikt mit Wortgrenze und Ausschluss von "Immobilien" erkennen
   if (
     !candidate.includes('immobil') &&
     (/\bmobil/.test(candidate) ||
@@ -788,13 +1206,20 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'mobile';
   }
-  // Private Telefonnummern anhand typischer Privat-Indikatoren zuordnen
+  // Private Telefonnummern NUR bei expliziten Telefon-Indikatoren zuordnen (niemals bloßes "privat"!)
   if (
     candidate.includes('home phone') ||
-    candidate.includes('privat') ||
+    candidate.includes('private phone') ||
+    candidate.includes('home tel') ||
     candidate.includes('telp') ||
     candidate.includes('tel p') ||
-    candidate.includes('privtel')
+    candidate.includes('tel priv') ||
+    candidate.includes('privtel') ||
+    candidate.includes('privattelefon') ||
+    candidate.includes('priv telefon') ||
+    candidate === 'privat' ||
+    (candidate.includes('privat') &&
+      /\b(?:tel|telefon|fon|ruf|nr|nummer|festnetz|phone)\b/.test(candidate))
   ) {
     return 'homePhone';
   }
@@ -815,7 +1240,8 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'businessPhone';
   }
-  // Firmen-/Organisations- und Arbeitgeber-Spalten zuordnen
+
+  // 7) Firmen-/Organisations- und Arbeitgeber-Spalten zuordnen
   if (
     candidate.includes('firma') ||
     candidate.includes('company') ||
@@ -826,7 +1252,7 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'company';
   }
-  // Straßen- und Hausnummern-Spalten (werden später in streetParts kombiniert) zuordnen
+  // 8) Straßen-, Anschriften- und Hausnummern-Spalten (werden später in streetParts kombiniert)
   if (
     candidate.includes('straß') ||
     candidate.includes('strass') ||
@@ -835,6 +1261,7 @@ function matchNormalizedAlias(candidate: string): MappableField {
     candidate === 'hnr' ||
     candidate.startsWith('hnr ') ||
     candidate.includes('anschrift') ||
+    candidate.includes('adresse') ||
     candidate === 'str' ||
     candidate.startsWith('str ')
   ) {
@@ -844,7 +1271,7 @@ function matchNormalizedAlias(candidate: string): MappableField {
   if (candidate.includes('plz') || candidate.includes('postl') || candidate.includes('zip')) {
     return 'postalCode';
   }
-  // Orts-/Stadt-Spalten zuordnen
+  // Orts-/Stadt-Spalten zuordnen (neutrales "Wohnort" wird ggf. in suggestColumnMapping zu homeCity hochgestuft)
   if (
     candidate === 'ort' ||
     candidate === 'stadt' ||
@@ -852,6 +1279,20 @@ function matchNormalizedAlias(candidate: string): MappableField {
     /\bstadt\b/.test(candidate)
   ) {
     return 'city';
+  }
+  // Bundesland-/Staats-Spalten zuordnen
+  if (candidate.includes('bundesland') || candidate === 'province' || candidate === 'state') {
+    return 'state';
+  }
+  // Länder-Spalten (z. B. "Business Country/Region", "Land (Geschäftlich)") zuordnen
+  if (
+    /\bcountry\b/.test(candidate) ||
+    candidate === 'land' ||
+    candidate.startsWith('land ') ||
+    candidate.endsWith(' land') ||
+    /\bstaat\b/.test(candidate)
+  ) {
+    return 'country';
   }
   // Geburtstags-Spalten inklusive Kurzform "geb" zuordnen
   if (
@@ -862,15 +1303,6 @@ function matchNormalizedAlias(candidate: string): MappableField {
     candidate.includes('birthday')
   ) {
     return 'birthday';
-  }
-  // Website-/URL-Spalten zuordnen
-  if (
-    candidate.includes('homepage') ||
-    candidate.includes('website') ||
-    candidate.includes('webseite') ||
-    /\burl\b/.test(candidate)
-  ) {
-    return 'website';
   }
   // Notizen mit Wortgrenze für "geschl", damit "Abgeschlossen" niemals hier landet
   if (
@@ -997,22 +1429,28 @@ function inferFieldFromSamples(values: string[], usedFields: Set<MappableField>)
     return 'ignore';
   }
 
-  // Mehrheitlich gültige E-Mail-Adressen auf email bzw. email2 abbilden
-  const emailCount = nonEmpty.filter((v) => isValidEmail(v)).length;
+  // Mehrheitlich gültige E-Mail-Adressen (inkl. mailto:/Hyperlink/Mehrfachzellen) auf email -> email2 -> email3 abbilden
+  const emailCount = nonEmpty.filter((v) => extractEmailsFromCell(v).length > 0).length;
   if (emailCount >= Math.max(1, Math.floor(nonEmpty.length * 0.5))) {
-    return usedFields.has('email') ? 'email2' : 'email';
+    if (!usedFields.has('email')) return 'email';
+    if (!usedFields.has('email2')) return 'email2';
+    return 'email3';
   }
 
   // Bild-URLs (.jpg, .png, ...) bevorzugt dem Profilfoto-Feld zuordnen
-  const photoUrlCount = nonEmpty.filter((v) =>
-    /^https?:\/\/.+\.(?:jpg|jpeg|png|webp|gif)(?:\?.*)?$/i.test(v),
-  ).length;
+  const photoUrlCount = nonEmpty.filter((v) => {
+    const cleaned = cleanUrlCell(v);
+    return Boolean(cleaned && /^https?:\/\/.+\.(?:jpg|jpeg|png|webp|gif)(?:\?.*)?$/i.test(cleaned));
+  }).length;
   if (photoUrlCount >= Math.max(1, Math.floor(nonEmpty.length * 0.5)) && !usedFields.has('photoUrl')) {
     return 'photoUrl';
   }
 
   // Sonstige Web-URLs als Website vorschlagen
-  const urlCount = nonEmpty.filter((v) => /^(?:https?:\/\/|www\.)/i.test(v)).length;
+  const urlCount = nonEmpty.filter((v) => {
+    const cleaned = cleanUrlCell(v);
+    return Boolean(cleaned && /^(?:https?:\/\/|www\.)/i.test(cleaned));
+  }).length;
   if (urlCount >= Math.max(1, Math.floor(nonEmpty.length * 0.5)) && !usedFields.has('website')) {
     return 'website';
   }
@@ -1067,7 +1505,8 @@ function inferFieldFromSamples(values: string[], usedFields: Set<MappableField>)
 /**
  * Erstellt einen intelligenten Spalten-Mapping-Vorschlag für eine Tabelle.
  * Verhindert das Umbiegen von Fax/Telefax sowie von "Telefon 2", sofern in derselben
- * Personengruppe eine dedizierte Mobil-Spalte vorhanden ist.
+ * Personengruppe eine dedizierte Mobil-Spalte vorhanden ist, wertet "Name" neben "Vorname"
+ * automatisch als Nachname und rettet eindeutige E-Mails/Mobilnummern/URLs aus unbekannten Spalten.
  * @param headers Spaltenüberschriften.
  * @param sampleRows Stichproben der Datenzeilen.
  * @param hasHeaderRow Gibt an, ob die erste Zeile echte Spaltentitel enthält.
@@ -1085,6 +1524,8 @@ export function suggestColumnMapping(
     ...sampleRows.map((r) => r.length),
     0,
   );
+  // Bis zu 50 Datenzeilen als breitere Stichprobe nutzen (bessere Erkennung bei Lücken am Tabellenanfang)
+  const sampleSlice = sampleRows.slice(0, 50);
 
   // Vorab prüfen, ob Multi-Personen-Spalten (z. B. Vname 1 + Vname 2) existieren
   const preliminary: Record<number, MappableField> = {};
@@ -1100,17 +1541,30 @@ export function suggestColumnMapping(
     ? detectTablePersonGroups(headers, preliminary)
     : { isMultiPerson: false, personIndices: [], columnPersonIndex: {} };
 
-  // Vorab je Personengruppe erfassen, ob weiter rechts eine echte Mobil-Spalte existiert
+  // Vorab je Personengruppe zentrale Ankerfelder erfassen (Mobil, Vorname, Nachname, Privatadress-Anker)
   const mobileGroups = new Set<number | 'global'>();
+  const firstNameGroups = new Set<number | 'global'>();
+  const lastNameGroups = new Set<number | 'global'>();
+  const homeAddrGroups = new Set<number | 'global'>();
+  const hasExplicitHomeCityGroups = new Set<number | 'global'>();
   if (hasHeaderRow) {
-    // Alle Spalten nach expliziten Mobil-Überschriften scannen
+    // Alle Spalten auf Gruppen-Anker prüfen
     for (let i = 0; i < colCount; i++) {
       const candidate = matchHeaderToField(headers[i] ?? '', personGroups.isMultiPerson);
+      const groupKey = personGroups.isMultiPerson
+        ? (personGroups.columnPersonIndex[i] ?? 'global')
+        : 'global';
+      // Gefundene Schlüsselrollen je Personengruppe für kontextabhängige Upgrades vormerken
       if (candidate === 'mobile') {
-        const groupKey = personGroups.isMultiPerson
-          ? (personGroups.columnPersonIndex[i] ?? 'global')
-          : 'global';
         mobileGroups.add(groupKey);
+      } else if (candidate === 'firstName') {
+        firstNameGroups.add(groupKey);
+      } else if (candidate === 'lastName') {
+        lastNameGroups.add(groupKey);
+      } else if (candidate === 'homeStreet' || candidate === 'homePostalCode') {
+        homeAddrGroups.add(groupKey);
+      } else if (candidate === 'homeCity') {
+        hasExplicitHomeCityGroups.add(groupKey);
       }
     }
   }
@@ -1122,6 +1576,7 @@ export function suggestColumnMapping(
   for (let i = 0; i < colCount; i++) {
     let field: MappableField = 'ignore';
     const rawHeader = headers[i] ?? '';
+    const parsedH = parseHeaderIndex(rawHeader);
     const pIdx = personGroups.isMultiPerson ? personGroups.columnPersonIndex[i] ?? null : null;
     const groupKey: number | 'global' = pIdx !== null ? pIdx : 'global';
     const used =
@@ -1133,10 +1588,38 @@ export function suggestColumnMapping(
     if (hasHeaderRow && rawHeader.trim()) {
       const candidate = matchHeaderToField(rawHeader, personGroups.isMultiPerson);
       const isFaxHeader = /\bfax\b|telefax/i.test(rawHeader);
-      // Konflikte bei wiederholten E-Mail- oder Telefon-Spalten innerhalb derselben Gruppe auflösen
+      // Konflikte bei wiederholten E-Mail-/Telefon-Spalten sowie kontextabhängigen Feldern auflösen
       if (candidate !== 'ignore') {
-        if (candidate === 'email' && used.has('email')) {
-          field = 'email2';
+        if (candidate === 'email') {
+          // Mehrere E-Mail-Spalten innerhalb einer Gruppe auf email -> email2 -> email3 verteilen
+          if (!used.has('email')) {
+            field = 'email';
+          } else if (!used.has('email2')) {
+            field = 'email2';
+          } else {
+            field = 'email3';
+          }
+        } else if (candidate === 'email2' && used.has('email2')) {
+          field = 'email3';
+        } else if (
+          candidate === 'fullName' &&
+          parsedH.baseHeader === 'name' &&
+          !used.has('lastName') &&
+          !lastNameGroups.has(groupKey) &&
+          (firstNameGroups.has(groupKey) || (groupKey === 'global' && firstNameGroups.size > 0))
+        ) {
+          // Steht "Name" neben einer Vornamen-Spalte (auch gemeinsam bei Vname 1/2), ohne expliziten Nachnamen -> Nachname
+          field = 'lastName';
+        } else if (
+          candidate === 'city' &&
+          /\bwohnort\b/.test(parsedH.baseHeader) &&
+          !used.has('homeCity') &&
+          homeAddrGroups.has(groupKey) &&
+          !hasExplicitHomeCityGroups.has(groupKey)
+        ) {
+          // Neutrales "Wohnort" nur dann zu homeCity hochstufen, wenn Privatstraße/-PLZ vorhanden ist
+          field = 'homeCity';
+          hasExplicitHomeCityGroups.add(groupKey);
         } else if (candidate === 'businessPhone' && used.has('businessPhone')) {
           // Fax/Telefax niemals auf Mobil oder Privat umbiegen
           if (isFaxHeader) {
@@ -1153,12 +1636,70 @@ export function suggestColumnMapping(
       }
     }
 
-    // Beispielwert-Heuristik NUR bei fehlender oder generischer Überschrift (z. B. "Spalte 1") anwenden.
-    // Unbekannte Abkürzungen wie "SF-Nr", "IBAN", "Tarif", "Vertragsbeginn" bleiben bewusst auf "ignore"!
+    // Bis zu 15 nicht-leere Beispielwerte aus den ersten 50 Zeilen sammeln
+    const collectSamples = (): string[] =>
+      sampleSlice
+        .map((r) => (r[i] ?? '').trim())
+        .filter(Boolean)
+        .slice(0, 15);
+
     if (field === 'ignore' && (!hasHeaderRow || isGenericHeaderName(rawHeader))) {
-      // Bis zu 6 Beispielzeilen für die aktuelle Spalte extrahieren
-      const samples = sampleRows.slice(0, 6).map((r) => r[i] ?? '');
-      field = inferFieldFromSamples(samples, used);
+      // Vollständige Heuristik nur bei fehlender oder generischer Überschrift (z. B. "Spalte 1")
+      field = inferFieldFromSamples(collectSamples(), used);
+    } else if (
+      field === 'ignore' &&
+      !isIgnoredNonContactHeader(parsedH.normalizedFull) &&
+      !isIgnoredNonContactHeader(parsedH.baseHeader)
+    ) {
+      // Sichere Inhaltsrettung für unbekannte, nicht-ignorierte Spalten (z. B. "Kontaktinfo"):
+      // nur eindeutige E-Mails, Mobil-/Internationale Nummern oder Web-URLs retten; "XYZ-Code"/"SF-Nr" bleiben ignoriert
+      const samples = collectSamples();
+      if (samples.length > 0) {
+        const nonContactCount = samples.filter(
+          (v) => isIbanValue(v) || isCurrencyOrNumericCodeValue(v),
+        ).length;
+        if (nonContactCount < Math.max(1, Math.floor(samples.length * 0.4))) {
+          const emailHits = samples.filter((v) => extractEmailsFromCell(v).length > 0).length;
+          const phoneHits = samples.filter(
+            (v) => isPlausiblePhoneValue(v) && /^(?:\+|00|0\s*1[567])/.test(v),
+          ).length;
+          const urlHits = samples.filter((v) => {
+            const u = cleanUrlCell(v);
+            return Boolean(u && /^(?:https?:\/\/|www\.)/i.test(u));
+          }).length;
+
+          // Eindeutige E-Mail-Spalten ab 40 % Trefferquote übernehmen
+          if (emailHits >= Math.max(1, Math.ceil(samples.length * 0.4))) {
+            field = !used.has('email') ? 'email' : !used.has('email2') ? 'email2' : 'email3';
+          } else if (phoneHits >= Math.max(1, Math.ceil(samples.length * 0.6))) {
+            // Eindeutige Mobil- oder internationale Rufnummern ab 60 % Trefferquote übernehmen
+            const looksMobile = samples.some((v) => /^(?:\+49|0049|0)\s*1[567]/.test(v));
+            if (looksMobile && !used.has('mobile')) {
+              field = 'mobile';
+            } else if (!used.has('businessPhone')) {
+              field = 'businessPhone';
+            } else if (!used.has('homePhone')) {
+              field = 'homePhone';
+            }
+          } else if (urlHits >= Math.max(1, Math.ceil(samples.length * 0.6))) {
+            // Eindeutige Web- oder Bild-URLs ab 60 % Trefferquote zuordnen
+            const imageHits = samples.filter((v) => {
+              const u = cleanUrlCell(v);
+              return Boolean(
+                u && /^https?:\/\/.+\.(?:jpg|jpeg|png|webp|gif)(?:\?.*)?$/i.test(u),
+              );
+            }).length;
+            if (
+              imageHits >= Math.max(1, Math.ceil(samples.length * 0.6)) &&
+              !used.has('photoUrl')
+            ) {
+              field = 'photoUrl';
+            } else if (!used.has('website')) {
+              field = 'website';
+            }
+          }
+        }
+      }
     }
 
     // Belegte Felder pro Personengruppe bzw. global festhalten
@@ -1335,10 +1876,39 @@ export function inspectRawSheets(
   };
 }
 
+/**
+ * Teilt kombinierte Postleitzahl-/Ortsangaben (z. B. `"10115 Berlin"`) automatisch auf,
+ * sobald nur eines der beiden Adressfelder belegt ist.
+ * @param postalCode Optionaler PLZ-Wert.
+ * @param city Optionaler Orts-Wert.
+ * @returns Getrennte `postalCode`- und `city`-Werte.
+ */
+export function splitCombinedPlzCity(
+  postalCode?: string,
+  city?: string,
+): { postalCode?: string; city?: string } {
+  // Nur PLZ ausgefüllt: prüfen, ob der Ort direkt dahinter steht (z. B. "10115 Berlin")
+  if (postalCode && !city) {
+    const m = postalCode.trim().match(/^(\d{4,5})[\s,/-]+(.+)$/);
+    if (m) {
+      return { postalCode: m[1].trim(), city: m[2].trim() };
+    }
+  }
+  // Nur Ort ausgefüllt: prüfen, ob die PLZ direkt davor steht (z. B. "10115 Berlin")
+  if (city && !postalCode) {
+    const m = city.trim().match(/^(\d{4,5})[\s,/-]+(.+)$/);
+    if (m) {
+      return { postalCode: m[1].trim(), city: m[2].trim() };
+    }
+  }
+  return { postalCode, city };
+}
+
 /** Zwischenspeicher zum Aufsammeln mehrerer Spalten einer Tabellenzeile vor der Kontakt-Erzeugung. */
 interface RowAccumulator {
   mapped: Partial<Record<Exclude<MappableField, 'ignore'>, string>>;
   streetParts: string[];
+  homeStreetParts: string[];
   noteParts: string[];
   emails: ContactEmail[];
   phones: ContactPhone[];
@@ -1352,6 +1922,7 @@ function createAccumulator(): RowAccumulator {
   return {
     mapped: {},
     streetParts: [],
+    homeStreetParts: [],
     noteParts: [],
     emails: [],
     phones: [],
@@ -1360,7 +1931,8 @@ function createAccumulator(): RowAccumulator {
 
 /**
  * Schreibt einen einzelnen Zellwert in das zugeordnete Zielfeld eines Zeilen-Akkumulators.
- * Filtert bei Telefonfeldern auch Buchstaben-Strings wie "Vertrag Nr. 1234567" sauber aus.
+ * Verarbeitet Mehrfach-E-Mails, Access-Hyperlinks, Mehrfach-Rufnummern mit Labels sowie
+ * getrennte Geschäfts- und Privatstraßen und filtert ungültige Nicht-Rufnummern aus.
  * @param acc Ziel-Akkumulator.
  * @param field Zugeordnetes Zielfeld.
  * @param val Bereinigter Zellwert.
@@ -1372,25 +1944,35 @@ function applyCellToAccumulator(
   val: string,
   headerLabel?: string,
 ): void {
-  // E-Mail-Felder direkt sammeln; Telefonfelder vorab gegen IBAN/Datum/Text absichern; Straße und Notizen akkumulieren
-  if (field === 'email' || field === 'email2') {
-    acc.emails.push({ address: val });
-  } else if (field === 'mobile') {
-    // Ungültige Zellinhalte wie IBANs oder Vertragstexte nicht als Mobilnummer übernehmen
-    if (!isInvalidPhoneCell(val)) {
-      acc.phones.push({ number: val, type: 'mobile' });
+  // E-Mail-Felder (inkl. Hyperlinks/Mehrfachzellen) bereinigt aufsammeln
+  if (field === 'email' || field === 'email2' || field === 'email3') {
+    const extracted = extractEmailsFromCell(val);
+    if (extracted.length > 0) {
+      acc.emails.push(...extracted);
+    } else {
+      // Rohwert erhalten, damit validateContact ungültige E-Mail-Eingaben sichtbar markiert
+      acc.emails.push({ address: val });
     }
-  } else if (field === 'businessPhone') {
-    if (!isInvalidPhoneCell(val)) {
-      acc.phones.push({ number: val, type: 'business' });
-    }
-  } else if (field === 'homePhone') {
-    if (!isInvalidPhoneCell(val)) {
-      acc.phones.push({ number: val, type: 'home' });
+  } else if (field === 'mobile' || field === 'businessPhone' || field === 'homePhone') {
+    // Telefonnummern bereinigt und typisiert extrahieren (IBANs/Daten/Vertragstexte werden verworfen)
+    const phoneType: ContactPhone['type'] =
+      field === 'mobile' ? 'mobile' : field === 'homePhone' ? 'home' : 'business';
+    const extracted = extractPhonesFromCell(val, phoneType);
+    if (extracted.length > 0) {
+      acc.phones.push(...extracted);
     }
   } else if (field === 'street') {
-    // Getrennte Straßen- und Hausnummern-Spalten später mit Leerzeichen verbinden
+    // Getrennte Geschäftsstraßen- und Hausnummern-Spalten später mit Leerzeichen verbinden
     acc.streetParts.push(val);
+  } else if (field === 'homeStreet') {
+    // Getrennte Privatstraßen- und Hausnummern-Spalten später mit Leerzeichen verbinden
+    acc.homeStreetParts.push(val);
+  } else if (field === 'website' || field === 'photoUrl') {
+    // Access-Hyperlinks wie "Firma#https://firma.de#" auf die echte URL bereinigen
+    const cleanedUrl = cleanUrlCell(val);
+    if (cleanedUrl && !acc.mapped[field]) {
+      acc.mapped[field] = cleanedUrl;
+    }
   } else if (field === 'notes') {
     // Spezifische Quellspalten wie "KdNr" im Notizblock mit Spaltennamen präfixieren
     const cleanLabel = headerLabel?.trim();
@@ -1398,7 +1980,7 @@ function applyCellToAccumulator(
       !cleanLabel || /^(?:notiz(?:en)?|bem(?:erkung(?:en)?)?|notes?|comment|info)$/i.test(cleanLabel);
     acc.noteParts.push(isGenericNote ? val : `${cleanLabel}: ${val}`);
   } else if (!acc.mapped[field]) {
-    // Übrige Skalarfelder (Vorname, Nachname, Firma, ...) beim ersten Vorkommen setzen
+    // Übrige Skalarfelder (Vorname, Nachname, Firma, Beruf, Ehepartner, ...) beim ersten Vorkommen setzen
     acc.mapped[field] = val;
   }
 }
@@ -1425,8 +2007,16 @@ function accumulatorToContact(
   const streetParts =
     primary.streetParts.length > 0 ? primary.streetParts : (shared?.streetParts ?? []);
   const street = streetParts.join(' ').trim() || undefined;
-  // Zusammengeführte Straßen- und Hausnummernteile übernehmen, falls vorhanden
+  // Zusammengeführte Geschäftsstraßen- und Hausnummernteile übernehmen, falls vorhanden
   if (street) mapped.street = street;
+
+  const homeStreetParts =
+    primary.homeStreetParts.length > 0
+      ? primary.homeStreetParts
+      : (shared?.homeStreetParts ?? []);
+  const homeStreet = homeStreetParts.join(' ').trim() || undefined;
+  // Zusammengeführte Privatstraßen- und Hausnummernteile übernehmen, falls vorhanden
+  if (homeStreet) mapped.homeStreet = homeStreet;
 
   const noteParts = [...(shared?.noteParts ?? []), ...primary.noteParts];
   const notes = noteParts.length > 0 ? noteParts.join('\n') : undefined;
@@ -1444,13 +2034,32 @@ function accumulatorToContact(
   const addresses: ContactAddress[] = [];
   // Geschäftsadresse anlegen, sobald mindestens eine Adresskomponente belegt ist
   if (mapped.street || mapped.postalCode || mapped.city || mapped.state || mapped.country) {
+    const bizSplit = splitCombinedPlzCity(mapped.postalCode, mapped.city);
     addresses.push({
       type: 'business',
       street: mapped.street,
-      postalCode: mapped.postalCode,
-      city: mapped.city,
+      postalCode: bizSplit.postalCode,
+      city: bizSplit.city,
       state: mapped.state,
       country: mapped.country,
+    });
+  }
+  // Privatadresse getrennt anlegen, sobald mindestens eine private Adresskomponente belegt ist
+  if (
+    mapped.homeStreet ||
+    mapped.homePostalCode ||
+    mapped.homeCity ||
+    mapped.homeState ||
+    mapped.homeCountry
+  ) {
+    const homeSplit = splitCombinedPlzCity(mapped.homePostalCode, mapped.homeCity);
+    addresses.push({
+      type: 'home',
+      street: mapped.homeStreet,
+      postalCode: homeSplit.postalCode,
+      city: homeSplit.city,
+      state: mapped.homeState,
+      country: mapped.homeCountry,
     });
   }
 
@@ -1460,10 +2069,14 @@ function accumulatorToContact(
       firstName: mapped.firstName,
       middleName: mapped.middleName,
       lastName: mapped.lastName,
+      nickName: mapped.nickName,
       fullName: mapped.fullName,
       company: mapped.company,
       department: mapped.department,
       jobTitle: mapped.jobTitle,
+      profession: mapped.profession,
+      officeLocation: mapped.officeLocation,
+      spouseName: mapped.spouseName,
       emails,
       phones,
       addresses,
@@ -1572,6 +2185,7 @@ export function buildContactsFromTable(
         pAcc.emails.length > 0 ||
         pAcc.phones.length > 0 ||
         pAcc.streetParts.length > 0 ||
+        pAcc.homeStreetParts.length > 0 ||
         pAcc.noteParts.length > 0;
       // Unausgefüllte Zweit-/Drittpersonen (z. B. kein Ehepartner in dieser Zeile) überspringen
       if (!hasPersonOwnData) continue;

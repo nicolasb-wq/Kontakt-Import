@@ -949,7 +949,7 @@ async function main() {
 
   const opts = parseArgs(process.argv.slice(2));
   const installDir = opts.installDir || getDefaultInstallDir();
-  let pkgVersion = '1.2.5';
+  let pkgVersion = '1.3.0';
   // Aktuelle App-Version für Banner und macOS-Info.plist aus package.json lesen
   try {
     const rawPkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'));

@@ -135,11 +135,11 @@ export function ContactCardGrid({
                       {c.title ? `${c.title} ` : ''}
                       {c.displayName}
                     </h4>
-                    {/* Position und Firma nur als Unterzeile einblenden, wenn mindestens eines gesetzt ist */}
-                    {(c.jobTitle || c.company) && (
+                    {/* Position, Beruf und Firma nur als Unterzeile einblenden, wenn mindestens eines gesetzt ist */}
+                    {(c.jobTitle || c.profession || c.company) && (
                       <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                        {/* Filtert leere Bestandteile heraus und verbindet Position und Firma mit Mittelpunkt */}
-                        {[c.jobTitle, c.company].filter(Boolean).join(' · ')}
+                        {/* Filtert leere Bestandteile heraus und verbindet Rolle, Beruf und Firma mit Mittelpunkt */}
+                        {[c.jobTitle, c.profession, c.company].filter(Boolean).join(' · ')}
                       </p>
                     )}
                   </div>
@@ -194,22 +194,40 @@ export function ContactCardGrid({
                     </span>
                   </div>
                 ))}
-                {/* Erste vorhandene Adresse kompakt formatiert ausgeben */}
-                {c.addresses[0] && (
-                  <div className="flex items-start gap-2">
-                    <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
-                    <span className="line-clamp-2">
-                      {/* Leere Adressbestandteile vor dem Zusammensetzen mit filter(Boolean) verwerfen */}
-                      {[
-                        c.addresses[0].street,
-                        [c.addresses[0].postalCode, c.addresses[0].city].filter(Boolean).join(' '),
-                        c.addresses[0].country,
-                      ]
-                        .filter(Boolean)
-                        .join(', ')}
-                    </span>
-                  </div>
-                )}
+                {/* Alle vorhandenen Adressen (Geschäftlich, Privat, Sonstige) mit Typ-Badge ausgeben */}
+                {c.addresses.map((addr, idx) => {
+                  // Lesbaren Typ-Tag für die jeweilige Adresse in der aktuellen UI-Sprache wählen
+                  const typeLabel =
+                    addr.type === 'home'
+                      ? language === 'de'
+                        ? 'Privat'
+                        : 'Home'
+                      : addr.type === 'business'
+                        ? language === 'de'
+                          ? 'Geschäftlich'
+                          : 'Business'
+                        : language === 'de'
+                          ? 'Sonstige'
+                          : 'Other';
+                  return (
+                    <div key={idx} className="flex items-start gap-2">
+                      <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <span className="line-clamp-2 flex-1">
+                        {/* Leere Adressbestandteile vor dem Zusammensetzen mit filter(Boolean) verwerfen */}
+                        {[
+                          addr.street,
+                          [addr.postalCode, addr.city].filter(Boolean).join(' '),
+                          addr.country,
+                        ]
+                          .filter(Boolean)
+                          .join(', ')}
+                      </span>
+                      <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                        {typeLabel}
+                      </span>
+                    </div>
+                  );
+                })}
                 {/* Optionalen Geburtstag einblenden */}
                 {c.birthday && (
                   <div className="flex items-center gap-2">

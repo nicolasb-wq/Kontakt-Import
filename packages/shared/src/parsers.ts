@@ -13,12 +13,20 @@
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import { decodeTextBuffer } from './encoding.js';
-import { normalizeContact, splitFullName } from './normalize.js';
 import {
+  cleanUrlCell,
+  extractEmailsFromCell,
+  normalizeContact,
+  splitFullName,
+} from './normalize.js';
+import {
+  extractPhonesFromCell,
   isCurrencyOrNumericCodeValue,
   isDateLikeValue,
   isIbanValue,
   matchHeaderToField,
+  parseHeaderIndex,
+  splitCombinedPlzCity,
 } from './tableInspector.js';
 import type {
   Contact,
@@ -156,43 +164,109 @@ export function classifyFile(fileName: string): SupportedInputKind {
 }
 
 /**
- * Wandelt ein flaches Schlüssel-Wert-Zeilenobjekt anhand von Spalten-Aliasen in einen Kontakt um.
- * @param row Spaltenname -> Zellwert.
+ * Wandelt eine Liste von `[Spaltenname, Rohwert]`-Paaren anhand von Spalten-Aliasen in einen Kontakt um.
+ * Unterstützt `email3`, getrennte Privat-/Geschäftsadressen, Hyperlink-Bereinigung, Mehrfachzellen,
+ * `"Name"` -> `lastName` neben `"Vorname"` sowie neutrales `"Wohnort"` -> `homeCity` bei Privatadress-Anker.
+ * @param entries Schlüssel-Wert-Paare aus Tabelle, JSON oder `Label: Value`-Textblöcken.
  * @param sourceFile Quelldateiname.
  * @param defaultCountryCode Optionale Standard-Landesvorwahl.
  * @returns Normalisierter `Contact` oder `null`, falls keine verwertbaren Felder vorliegen.
  */
-function rowObjectToContact(
-  row: Record<string, unknown>,
+function entriesToContact(
+  entries: Array<[string, unknown]>,
   sourceFile: string,
   defaultCountryCode?: string,
 ): Contact | null {
   const mapped: Partial<Record<Exclude<MappableField, 'ignore'>, string>> = {};
+  const streetParts: string[] = [];
+  const homeStreetParts: string[] = [];
   const extraEmails: ContactEmail[] = [];
   const extraPhones: ContactPhone[] = [];
 
-  // Jede Eigenschaft des Zeilenobjekts per Header-Matcher zuordnen
-  for (const [col, rawVal] of Object.entries(row)) {
+  // Vorab prüfen, ob ein Vornamen-Feld oder Privatadress-Anker existiert
+  let hasFirstName = false;
+  let hasHomeAddrAnchor = false;
+  let hasExplicitHomeCity = false;
+  // Vorab alle Einträge scannen, um Vornamen- und Privatadress-Ankerfelder zu erkennen
+  for (const [col, rawVal] of entries) {
+    const val = rawVal == null ? '' : String(rawVal).trim();
+    // Leere Werte bei der Ankerprüfung überspringen
+    if (!val) continue;
+    const field = matchHeaderToField(col);
+    // Anker-Flags setzen, um spätere kontextabhängige Upgrades ("Name", "Wohnort") zu steuern
+    if (field === 'firstName') {
+      hasFirstName = true;
+    } else if (field === 'homeStreet' || field === 'homePostalCode') {
+      hasHomeAddrAnchor = true;
+    } else if (field === 'homeCity') {
+      hasExplicitHomeCity = true;
+    }
+  }
+
+  // Jedes Paar unter Berücksichtigung der vorab ermittelten Kontextfelder zuordnen
+  for (const [col, rawVal] of entries) {
     const val = rawVal == null ? '' : String(rawVal).trim();
     // Leere Zellen überspringen
     if (!val) continue;
-    const field = matchHeaderToField(col);
+    const parsedHeader = parseHeaderIndex(col);
+    let field = matchHeaderToField(col);
     // Als irrelevant erkannte Spalten (z. B. IBAN, Vertrag) verwerfen
     if (field === 'ignore') continue;
 
-    // E-Mails und Telefonnummern in Mehrfach-Arrays sammeln, Skalarfelder einmalig belegen
-    if (field === 'email' || field === 'email2') {
-      extraEmails.push({ address: val });
-    } else if (field === 'mobile') {
-      extraPhones.push({ number: val, type: 'mobile' });
-    } else if (field === 'businessPhone') {
-      extraPhones.push({ number: val, type: 'business' });
-    } else if (field === 'homePhone') {
-      extraPhones.push({ number: val, type: 'home' });
+    // Steht "Name" neben "Vorname", handelt es sich um den Nachnamen
+    if (field === 'fullName' && parsedHeader.baseHeader === 'name' && hasFirstName && !mapped.lastName) {
+      field = 'lastName';
+    } else if (
+      field === 'city' &&
+      /\bwohnort\b/.test(parsedHeader.baseHeader) &&
+      hasHomeAddrAnchor &&
+      !hasExplicitHomeCity
+    ) {
+      // Neutrales "Wohnort" nur bei vorhandener Privatstraße/-PLZ zur Privatadresse zählen
+      field = 'homeCity';
+      hasExplicitHomeCity = true;
+    }
+
+    // E-Mails (inkl. Hyperlinks/Mehrfachzellen) und Rufnummern bereinigt einsammeln
+    if (field === 'email' || field === 'email2' || field === 'email3') {
+      const extracted = extractEmailsFromCell(val);
+      // Gültig erkannte Adressen übernehmen, sonst Rohwert zur Validierungswarnung behalten
+      if (extracted.length > 0) {
+        extraEmails.push(...extracted);
+      } else {
+        extraEmails.push({ address: val });
+      }
+    } else if (field === 'mobile' || field === 'businessPhone' || field === 'homePhone') {
+      const phoneType: ContactPhone['type'] =
+        field === 'mobile' ? 'mobile' : field === 'homePhone' ? 'home' : 'business';
+      const extracted = extractPhonesFromCell(val, phoneType);
+      // Nur geprüfte Rufnummern aufnehmen (IBANs/Daten/Verträge sind bereits herausgefiltert)
+      if (extracted.length > 0) {
+        extraPhones.push(...extracted);
+      }
+    } else if (field === 'street') {
+      // Getrennte Geschäftsstraßen- und Hausnummern-Teile sammeln
+      streetParts.push(val);
+    } else if (field === 'homeStreet') {
+      // Getrennte Privatstraßen- und Hausnummern-Teile sammeln
+      homeStreetParts.push(val);
+    } else if (field === 'website' || field === 'photoUrl') {
+      const cleanedUrl = cleanUrlCell(val);
+      // Bereinigte Access-/Web-URL beim ersten Vorkommen übernehmen
+      if (cleanedUrl && !mapped[field]) {
+        mapped[field] = cleanedUrl;
+      }
     } else if (!mapped[field]) {
+      // Alle übrigen Skalarfelder nur beim ersten Vorkommen belegen
       mapped[field] = val;
     }
   }
+
+  // Mehrteilige Straßen- und Hausnummernfelder jeweils mit Leerzeichen verbinden
+  const businessStreet = streetParts.join(' ').trim() || undefined;
+  if (businessStreet) mapped.street = businessStreet;
+  const homeStreet = homeStreetParts.join(' ').trim() || undefined;
+  if (homeStreet) mapped.homeStreet = homeStreet;
 
   const hasAny =
     Object.keys(mapped).length > 0 || extraEmails.length > 0 || extraPhones.length > 0;
@@ -200,15 +274,34 @@ function rowObjectToContact(
   if (!hasAny) return null;
 
   const addresses: ContactAddress[] = [];
-  // Geschäftsadresse nur anlegen, wenn mindestens ein Adressbestandteil vorliegt
+  // Geschäftsadresse anlegen, wenn mindestens ein geschäftlicher Adressbestandteil vorliegt
   if (mapped.street || mapped.postalCode || mapped.city || mapped.state || mapped.country) {
+    const bizSplit = splitCombinedPlzCity(mapped.postalCode, mapped.city);
     addresses.push({
       type: 'business',
       street: mapped.street,
-      postalCode: mapped.postalCode,
-      city: mapped.city,
+      postalCode: bizSplit.postalCode,
+      city: bizSplit.city,
       state: mapped.state,
       country: mapped.country,
+    });
+  }
+  // Privatadresse getrennt anlegen, wenn mindestens ein privater Adressbestandteil vorliegt
+  if (
+    mapped.homeStreet ||
+    mapped.homePostalCode ||
+    mapped.homeCity ||
+    mapped.homeState ||
+    mapped.homeCountry
+  ) {
+    const homeSplit = splitCombinedPlzCity(mapped.homePostalCode, mapped.homeCity);
+    addresses.push({
+      type: 'home',
+      street: mapped.homeStreet,
+      postalCode: homeSplit.postalCode,
+      city: homeSplit.city,
+      state: mapped.homeState,
+      country: mapped.homeCountry,
     });
   }
 
@@ -218,10 +311,14 @@ function rowObjectToContact(
       firstName: mapped.firstName,
       middleName: mapped.middleName,
       lastName: mapped.lastName,
+      nickName: mapped.nickName,
       fullName: mapped.fullName,
       company: mapped.company,
       department: mapped.department,
       jobTitle: mapped.jobTitle,
+      profession: mapped.profession,
+      officeLocation: mapped.officeLocation,
+      spouseName: mapped.spouseName,
       emails: extraEmails,
       phones: extraPhones,
       addresses,
@@ -240,6 +337,21 @@ function rowObjectToContact(
     sourceFile,
     defaultCountryCode,
   );
+}
+
+/**
+ * Wandelt ein flaches Schlüssel-Wert-Zeilenobjekt anhand von Spalten-Aliasen in einen Kontakt um.
+ * @param row Spaltenname -> Zellwert.
+ * @param sourceFile Quelldateiname.
+ * @param defaultCountryCode Optionale Standard-Landesvorwahl.
+ * @returns Normalisierter `Contact` oder `null`, falls keine verwertbaren Felder vorliegen.
+ */
+function rowObjectToContact(
+  row: Record<string, unknown>,
+  sourceFile: string,
+  defaultCountryCode?: string,
+): Contact | null {
+  return entriesToContact(Object.entries(row), sourceFile, defaultCountryCode);
 }
 
 /**
@@ -1431,6 +1543,95 @@ function parseSingleBlockToContact(
     .split('\n')
     .map((l) => l.trim())
     .filter(Boolean);
+
+  // Strukturierte "Label: Wert"-Blöcke (z. B. aus PDF/Word/E-Mail) vor der freien Heuristik auswerten
+  const kvPairs: Array<[string, unknown]> = [];
+  const unmatchedLines: string[] = [];
+  let matchedKvCount = 0;
+  let hasKvName = false;
+  let hasKvCompany = false;
+  // Jede Zeile darauf prüfen, ob sie einem bekannten "Label: Wert"-Muster entspricht
+  for (const line of lines) {
+    const kvMatch = line.match(
+      /^([A-Za-zÄÖÜäöüß][A-Za-zÄÖÜäöüß0-9 .()/&-]{1,35})\s*:\s*(.+)$/,
+    );
+    // Zeilen ohne "Label: Wert"-Struktur für spätere Name-/Firmen-Rettung sammeln
+    if (!kvMatch) {
+      unmatchedLines.push(line);
+      continue;
+    }
+    const rawLabel = kvMatch[1].trim();
+    const rawVal = kvMatch[2].trim();
+    // Echte URL-Schemata wie "https:" oder "mailto:" überspringen; "Tel:" bleibt ein gültiges Feldlabel
+    if (/^(?:https?|ftp|mailto)$/i.test(rawLabel) || !rawVal) {
+      unmatchedLines.push(line);
+      continue;
+    }
+    const matchedField = matchHeaderToField(rawLabel);
+    // Nur bekannte Kontakt-Labels als strukturierte Paare übernehmen, sonst für den Fallback aufheben
+    if (matchedField !== 'ignore') {
+      kvPairs.push([rawLabel, rawVal]);
+      matchedKvCount++;
+      // Merken, ob Name oder Firma bereits explizit beschriftet vorhanden sind
+      if (
+        matchedField === 'firstName' ||
+        matchedField === 'lastName' ||
+        matchedField === 'fullName'
+      ) {
+        hasKvName = true;
+      } else if (matchedField === 'company') {
+        hasKvCompany = true;
+      }
+    } else {
+      unmatchedLines.push(line);
+    }
+  }
+  // Ab mindestens zwei erkannten Feldlabels den Block strukturiert auswerten
+  if (matchedKvCount >= 2) {
+    // Unbeschriftete Name-/Firmenzeilen oberhalb von "E-Mail: / Tel:" (z. B. in E-Mail-Signaturen) ergänzen
+    let pickedNameLine: string | undefined;
+    // Fehlt ein beschriftetes Namensfeld, die erste plausible Namenszeile aus den Restzeilen übernehmen
+    if (!hasKvName) {
+      pickedNameLine = unmatchedLines.find((l) => isPlausibleNameLine(l));
+      if (pickedNameLine) {
+        kvPairs.push(['Vollständiger Name', pickedNameLine]);
+      }
+    }
+    // Fehlt eine beschriftete Firma, eine Restzeile mit typischer Rechtsform ergänzen
+    if (!hasKvCompany) {
+      const pickedCompanyLine = unmatchedLines.find(
+        (l) =>
+          l !== pickedNameLine &&
+          /(?:gmbh|ag\b|kg\b|ohg|ug\b|inc\.|ltd\.|llc|corp\.|e\.v\.|mbh|gbr|se\b|co\.)/i.test(l),
+      );
+      if (pickedCompanyLine) {
+        kvPairs.push(['Firma', pickedCompanyLine]);
+      }
+    }
+    // Eventuelle E-Mails ohne explizites Label zusätzlich sichern, damit keine Adresse verloren geht
+    const kvTextLower = kvPairs.map(([, v]) => String(v).toLowerCase()).join(' ');
+    for (const em of emailMatches) {
+      // Nur noch nicht erfasste E-Mail-Adressen ergänzen
+      if (!kvTextLower.includes(em.toLowerCase())) {
+        kvPairs.push(['E-Mail', em]);
+      }
+    }
+    // Eventuelle Telefonnummern ohne explizites Label über Ziffernvergleich ebenfalls verlustfrei ergänzen
+    const kvDigits = kvPairs.map(([, v]) => String(v).replace(/\D/g, '')).filter(Boolean).join('|');
+    for (const ph of phoneMatches) {
+      const digits = ph.replace(/\D/g, '');
+      // Nummer nur anhängen, wenn ihre Ziffernfolge noch nicht in einem beschrifteten Feld steckt
+      if (digits && !kvDigits.includes(digits)) {
+        const isMob = /^(?:\+49|0049|0)\s*1[567]/.test(ph.trim());
+        kvPairs.push([isMob ? 'Mobil' : 'Telefon', ph]);
+      }
+    }
+    const kvContact = entriesToContact(kvPairs, sourceFile, defaultCountryCode);
+    // Strukturierten Kontakt nur zurückgeben, wenn mindestens ein verwertbares Feld erzeugt wurde
+    if (kvContact) {
+      return kvContact;
+    }
+  }
 
   // Wenn es eine einzeilige kompakte Tabellenzeile ist (z. B. "Max Mustermann | Firma GmbH | max@test.de | +49...")
   if (lines.length === 1) {

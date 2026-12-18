@@ -135,9 +135,13 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
       firstName: trimmedFirst,
       middleName: draft.middleName?.trim() || undefined,
       lastName: trimmedLast,
+      nickName: draft.nickName?.trim() || undefined,
       company: trimmedCompany,
       department: draft.department?.trim() || undefined,
       jobTitle: draft.jobTitle?.trim() || undefined,
+      profession: draft.profession?.trim() || undefined,
+      officeLocation: draft.officeLocation?.trim() || undefined,
+      spouseName: draft.spouseName?.trim() || undefined,
       website: draft.website?.trim() || undefined,
       photoUrl: draft.photoUrl?.trim() || undefined,
       notes: draft.notes?.trim() || undefined,
@@ -219,6 +223,22 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
                   onChange={(e) => setDraft({ ...draft, lastName: e.target.value })}
                 />
               </div>
+              <div>
+                <label className={labelClass}>{t.nickName}</label>
+                <input
+                  className={inputClass}
+                  value={draft.nickName ?? ''}
+                  onChange={(e) => setDraft({ ...draft, nickName: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>{t.spouseName}</label>
+                <input
+                  className={inputClass}
+                  value={draft.spouseName ?? ''}
+                  onChange={(e) => setDraft({ ...draft, spouseName: e.target.value })}
+                />
+              </div>
             </div>
           </section>
 
@@ -245,11 +265,27 @@ export function EditDrawer({ contact, language, onClose, onSave }: EditDrawerPro
                 />
               </div>
               <div>
+                <label className={labelClass}>{t.profession}</label>
+                <input
+                  className={inputClass}
+                  value={draft.profession ?? ''}
+                  onChange={(e) => setDraft({ ...draft, profession: e.target.value })}
+                />
+              </div>
+              <div>
                 <label className={labelClass}>{t.department}</label>
                 <input
                   className={inputClass}
                   value={draft.department ?? ''}
                   onChange={(e) => setDraft({ ...draft, department: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>{t.officeLocation}</label>
+                <input
+                  className={inputClass}
+                  value={draft.officeLocation ?? ''}
+                  onChange={(e) => setDraft({ ...draft, officeLocation: e.target.value })}
                 />
               </div>
             </div>
