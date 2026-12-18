@@ -67,7 +67,7 @@ export function App() {
   const [history, setHistory] = useState<ImportHistoryEntry[]>([]);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showConnectModal, setShowConnectModal] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.2.0');
+  const [appVersion, setAppVersion] = useState('1.2.1');
   const [updateState, setUpdateState] = useState<HeaderUpdateState | null>(null);
 
   useEffect(() => {

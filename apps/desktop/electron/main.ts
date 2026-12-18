@@ -507,20 +507,56 @@ ipcMain.handle('history:save', async (_event, entries: unknown[]) => {
   return { saved: true };
 });
 
-ipcMain.handle('update:check', async () => {
-  if (!app.isPackaged) {
-    return { status: 'dev' };
-  }
-  try {
-    await autoUpdater.checkForUpdatesAndNotify();
-    return { status: 'checking' };
-  } catch (err) {
-    return { status: 'error', message: err instanceof Error ? err.message : String(err) };
-  }
+/**
+ * Direkte Anmeldung mit normaler E-Mail & Passwort (lokale SMTP-Verifizierung, bleibt nur im RAM).
+ */
+ipcMain.handle(
+  'auth:email-verify',
+  async (_event, creds: EmailAccountCredentials) => {
+    return await verifyEmailPasswordLogin(creds);
+  },
+);
+
+ipcMain.handle(
+  'mail:send-direct-smtp',
+  async (
+    _event,
+    params: {
+      creds: EmailAccountCredentials;
+      to: string;
+      contactCount: number;
+      vcardContent: string;
+      language?: 'de' | 'en';
+    },
+  ) => {
+    return await sendDirectSmtpVCard(params);
+  },
+);
+
+ipcMain.handle('app:get-version', () => {
+  return getInstalledVersion();
 });
 
-ipcMain.handle('update:install', () => {
+ipcMain.handle('update:check', async () => {
+  if (app.isPackaged) {
+    try {
+      await autoUpdater.checkForUpdatesAndNotify();
+      return { status: 'checking', currentVersion: getInstalledVersion() };
+    } catch (err) {
+      return {
+        status: 'error',
+        currentVersion: getInstalledVersion(),
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+  return await checkForGitHubUpdate(emitUpdateStatus);
+});
+
+ipcMain.handle('update:install', async () => {
   if (app.isPackaged) {
     autoUpdater.quitAndInstall(false, true);
+    return { started: true };
   }
+  return await installGitHubUpdate(emitUpdateStatus);
 });

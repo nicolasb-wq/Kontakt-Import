@@ -457,4 +457,73 @@ describe('smart-merge, deduplication, grouping, and exporters', () => {
       'Erika_Muster.vcf',
     ]);
   });
+
+  it('ignores IBAN, dates, SF-Nr, and unknown abbreviations instead of mapping them to mobile/phone/name', () => {
+    const inspection = inspectRawSheets(
+      'makler.accdb',
+      [
+        {
+          name: 'Vertraege',
+          rows: [
+            [
+              'Vname 1',
+              'Nname 1',
+              'geb 1',
+              'Mob 1',
+              'IBAN',
+              'BIC',
+              'SF-Nr',
+              'Vertragsbeginn',
+              'Datum',
+              'Fonds-Nr',
+              'Gebühr',
+              'Kennwort',
+              'XYZ-Code',
+            ],
+            [
+              'Sabine',
+              'Keller',
+              '14.03.1981',
+              '0171 5544332',
+              'DE89 3704 0044 0532 0130 00',
+              'COBADEFFXXX',
+              'SF 12',
+              '01.01.2024',
+              '18.12.2026',
+              '987654321',
+              '49,90 €',
+              'geheim123',
+              '47110815',
+            ],
+          ],
+        },
+      ],
+      'accdb',
+    );
+
+    const sheet = inspection.sheets[0];
+    expect(sheet.suggestedMapping[0]).toBe('firstName');
+    expect(sheet.suggestedMapping[1]).toBe('lastName');
+    expect(sheet.suggestedMapping[2]).toBe('birthday');
+    expect(sheet.suggestedMapping[3]).toBe('mobile');
+
+    // Alle Nicht-Kontakt- und unbekannten Spalten MÜSSEN 'ignore' sein
+    for (let col = 4; col <= 12; col++) {
+      expect(sheet.suggestedMapping[col]).toBe('ignore');
+    }
+
+    // Selbst wenn eine Spalte gemischte IBAN/Datum-Werte in ein Telefonfeld liefert, werden sie gefiltert
+    const filtered = buildContactsFromTable(
+      [
+        ['Vorname', 'Mobil', 'Telefon'],
+        ['Sabine', 'DE89370400440532013000', '01.01.2024'],
+        ['Sabine', '0171 5544332', '+49 40 123456'],
+      ],
+      { 0: 'firstName', 1: 'mobile', 2: 'businessPhone' },
+      true,
+      'makler.accdb',
+    );
+    expect(filtered[0].phones).toHaveLength(0);
+    expect(filtered[1].phones).toHaveLength(2);
+  });
 });

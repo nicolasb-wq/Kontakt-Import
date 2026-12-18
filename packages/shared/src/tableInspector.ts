@@ -397,8 +397,238 @@ export function parseHeaderIndex(rawHeader: string): ParsedHeaderInfo {
   return { normalizedFull, baseHeader: normalizedFull, personIndex: null };
 }
 
+const IGNORED_HEADER_EXACT = new Set([
+  'iban',
+  'bic',
+  'swift',
+  'blz',
+  'bankleitzahl',
+  'konto',
+  'kto',
+  'ktonr',
+  'kto nr',
+  'kontonr',
+  'kontonummer',
+  'bank',
+  'bankname',
+  'kreditinstitut',
+  'sepa',
+  'mandat',
+  'mandatsref',
+  'mandatsreferenz',
+  'zahlung',
+  'zahlweise',
+  'zahlungsart',
+  'sf',
+  'sfnr',
+  'sf nr',
+  'sf klasse',
+  'sfklasse',
+  'sf kh',
+  'sf vk',
+  'schadenfreiheitsklasse',
+  'vertrag',
+  'vertragsnr',
+  'vertragsnummer',
+  'vnr',
+  'v nr',
+  'vsnr',
+  'vs nr',
+  'police',
+  'policenr',
+  'policennr',
+  'policennummer',
+  'versicherungsnummer',
+  'versicherungsnr',
+  'vers nr',
+  'tarif',
+  'sparte',
+  'gesellschaft',
+  'versicherer',
+  'makler',
+  'vermittler',
+  'beitrag',
+  'jahresbeitrag',
+  'monatsbeitrag',
+  'praemie',
+  'prämie',
+  'summe',
+  'betrag',
+  'euro',
+  'eur',
+  'provision',
+  'rabatt',
+  'laufzeit',
+  'beginn',
+  'vertragsbeginn',
+  'ablauf',
+  'vertragsablauf',
+  'ende',
+  'vertragsende',
+  'storno',
+  'stornodatum',
+  'kuendigung',
+  'kündigung',
+  'status',
+  'kennzeichen',
+  'kfz',
+  'kfz kz',
+  'kz',
+  'fin',
+  'fahrgestellnummer',
+  'hsn',
+  'tsn',
+  'erstzulassung',
+  'ez',
+  'km',
+  'kilometer',
+  'steuernr',
+  'steuernummer',
+  'steuer id',
+  'steuerid',
+  'ust id',
+  'ustid',
+  'uid',
+  'svnr',
+  'sozialversicherungsnummer',
+  'personalnr',
+  'personalnummer',
+  'ausweis',
+  'ausweisnr',
+  'passnr',
+  'aktenzeichen',
+  'az',
+  'beleg',
+  'belegnr',
+  'rechnung',
+  'rechnungsnr',
+  'vorgang',
+  'vorgangsnr',
+  'id',
+  'lfd',
+  'lfd nr',
+  'lfdnr',
+  'nr',
+  'nummer',
+  'datum',
+  'erstellt',
+  'erstellungsdatum',
+  'geaendert',
+  'geändert',
+  'aktualisiert',
+  'stand',
+  'timestamp',
+  'zeitstempel',
+  'fonds',
+  'fondsnr',
+  'fonds nr',
+  'gebuehr',
+  'gebühr',
+  'gebuehren',
+  'gebühren',
+  'gebaeude',
+  'gebäude',
+  'strom',
+  'passwort',
+  'kennwort',
+  'antwort',
+  'export',
+  'import',
+  'report',
+  'support',
+]);
+
+const IGNORED_HEADER_FRAGMENTS = [
+  'iban',
+  'bic',
+  'swift',
+  'kontonr',
+  'kontonummer',
+  'ktonr',
+  'bankleitzahl',
+  'sepa',
+  'mandat',
+  'schadenfrei',
+  'vertragsn',
+  'vertragsbeginn',
+  'vertragsablauf',
+  'vertragsende',
+  'policen',
+  'versicherungsn',
+  'beitrag',
+  'praemie',
+  'prämie',
+  'provision',
+  'kennzeichen',
+  'steuern',
+  'steuer id',
+  'ust id',
+  'rechnungsn',
+  'gebuehr',
+  'gebühr',
+  'gebaeude',
+  'gebäude',
+  'fonds',
+  'storno',
+  'passwort',
+  'kennwort',
+];
+
+function isIgnoredNonContactHeader(candidate: string): boolean {
+  if (!candidate) return true;
+  if (IGNORED_HEADER_EXACT.has(candidate)) return true;
+  if (IGNORED_HEADER_FRAGMENTS.some((frag) => candidate.includes(frag))) return true;
+  if (/^sf\b/.test(candidate)) return true;
+  return false;
+}
+
+function isGenericHeaderName(rawHeader: string): boolean {
+  const clean = rawHeader.trim().toLowerCase();
+  if (!clean) return true;
+  return /^(?:spalte|column|col|field|feld|unnamed|f)\s*[:._-]?\s*\d+$/.test(clean);
+}
+
+export function isIbanValue(raw: string): boolean {
+  const compact = raw.replace(/\s+/g, '').toUpperCase();
+  return /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(compact);
+}
+
+export function isDateLikeValue(raw: string): boolean {
+  const v = raw.trim();
+  if (!v) return false;
+  // DD.MM.YYYY, DD/MM/YYYY, DD-MM-YYYY (auch mit Uhrzeit)
+  if (/^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/.test(v)) return true;
+  // YYYY-MM-DD / YYYY/MM/DD (auch ISO Timestamp)
+  if (/^\d{4}[./-]\d{1,2}[./-]\d{1,2}(?:[T\s]\d{1,2}:\d{2}.*)?$/.test(v)) return true;
+  return false;
+}
+
+export function isCurrencyOrNumericCodeValue(raw: string): boolean {
+  const v = raw.trim();
+  if (!v) return false;
+  if (/[€$£¥]|\b(?:eur|usd|chf)\b/i.test(v)) return true;
+  if (/^-?\d{1,3}(?:\.\d{3})*,\d{2}$/.test(v)) return true; // 1.250,00
+  if (/^-?\d+\.\d{2}$/.test(v)) return true; // 125.00
+  if (/^sf[\s/-]*\d+/i.test(v)) return true; // SF 12, SF-10
+  return false;
+}
+
+export function isPlausiblePhoneValue(raw: string): boolean {
+  const v = raw.trim();
+  if (!v) return false;
+  if (isIbanValue(v) || isDateLikeValue(v) || isCurrencyOrNumericCodeValue(v)) return false;
+  // Muss ausschließlich aus typischen Telefonzeichen bestehen
+  if (!/^[+\d\s()./-]+$/.test(v)) return false;
+  const digits = v.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 15) return false;
+  // Telefonnummern beginnen typischerweise mit +, 00, 0 oder (0 — reine Ziffernblöcke wie BLZ/Vertragsnr/Konto ausschließen
+  if (!/^(?:\+|00|0|\(\s*0|\(\s*\+)/.test(v)) return false;
+  return true;
+}
+
 function matchNormalizedAlias(candidate: string): MappableField {
   if (!candidate) return 'ignore';
+  if (isIgnoredNonContactHeader(candidate)) return 'ignore';
 
   for (const [field, aliases] of Object.entries(HEADER_ALIAS_MAP) as Array<
     [Exclude<MappableField, 'ignore'>, string[]]
@@ -408,7 +638,7 @@ function matchNormalizedAlias(candidate: string): MappableField {
     }
   }
 
-  // Teilübereinstimmungen inkl. deutscher Abkürzungen
+  // Teilübereinstimmungen inkl. deutscher Abkürzungen (strikt, ohne Fehlzuordnung)
   if (candidate.includes('e mail 2') || candidate.includes('email 2')) {
     return 'email2';
   }
@@ -423,7 +653,8 @@ function matchNormalizedAlias(candidate: string): MappableField {
   if (
     candidate.includes('vorname') ||
     candidate.includes('vname') ||
-    candidate.startsWith('vorn')
+    candidate === 'vorn' ||
+    candidate.startsWith('vorn ')
   ) {
     return 'firstName';
   }
@@ -435,7 +666,7 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'lastName';
   }
-  if (candidate.includes('anrede') || candidate.startsWith('anr') || candidate.includes('titel')) {
+  if (candidate.includes('anrede') || candidate === 'anr' || candidate.startsWith('anr ') || candidate.includes('titel')) {
     return 'title';
   }
   if (
@@ -447,7 +678,7 @@ function matchNormalizedAlias(candidate: string): MappableField {
   ) {
     return 'jobTitle';
   }
-  if (candidate.includes('abteilung') || candidate.startsWith('abt')) {
+  if (candidate.includes('abteilung') || candidate === 'abt' || candidate.startsWith('abt ')) {
     return 'department';
   }
   if (
@@ -455,7 +686,8 @@ function matchNormalizedAlias(candidate: string): MappableField {
     candidate.includes('handy') ||
     candidate.includes('funk') ||
     candidate.includes('cell') ||
-    candidate.startsWith('mob')
+    candidate === 'mob' ||
+    candidate.startsWith('mob ')
   ) {
     return 'mobile';
   }
@@ -476,8 +708,10 @@ function matchNormalizedAlias(candidate: string): MappableField {
     candidate.includes('tel g') ||
     candidate.includes('durchwahl') ||
     candidate.includes('fax') ||
-    candidate.startsWith('tel') ||
-    candidate.startsWith('fon')
+    candidate === 'tel' ||
+    candidate.startsWith('tel ') ||
+    candidate === 'fon' ||
+    candidate.startsWith('fon ')
   ) {
     return 'businessPhone';
   }
@@ -496,19 +730,32 @@ function matchNormalizedAlias(candidate: string): MappableField {
     candidate.includes('strass') ||
     candidate.includes('hausnr') ||
     candidate.includes('hausnummer') ||
-    candidate.includes('hnr') ||
+    candidate === 'hnr' ||
+    candidate.startsWith('hnr ') ||
     candidate.includes('anschrift') ||
-    candidate.startsWith('str')
+    candidate === 'str' ||
+    candidate.startsWith('str ')
   ) {
     return 'street';
   }
   if (candidate.includes('plz') || candidate.includes('postl') || candidate.includes('zip')) {
     return 'postalCode';
   }
-  if (candidate.includes('wohnort') || candidate.includes('stadt') || candidate.endsWith('ort')) {
+  if (
+    candidate === 'ort' ||
+    candidate === 'stadt' ||
+    candidate.includes('wohnort') ||
+    candidate.includes('stadt')
+  ) {
     return 'city';
   }
-  if (candidate.includes('geburt') || candidate.includes('gebdat') || candidate.startsWith('geb') || candidate.includes('birthday')) {
+  if (
+    candidate.includes('geburt') ||
+    candidate.includes('gebdat') ||
+    candidate === 'geb' ||
+    candidate.startsWith('geb ') ||
+    candidate.includes('birthday')
+  ) {
     return 'birthday';
   }
   if (candidate.includes('homepage') || candidate.includes('website') || candidate.includes('webseite') || candidate.includes('url')) {
@@ -534,6 +781,10 @@ function matchNormalizedAlias(candidate: string): MappableField {
 export function matchHeaderToField(rawHeader: string, ignoreNumberSuffix = false): MappableField {
   const parsed = parseHeaderIndex(rawHeader);
   if (!parsed.normalizedFull) return 'ignore';
+
+  if (isIgnoredNonContactHeader(parsed.normalizedFull) || isIgnoredNonContactHeader(parsed.baseHeader)) {
+    return 'ignore';
+  }
 
   if (!ignoreNumberSuffix) {
     const exactFull = matchNormalizedAlias(parsed.normalizedFull);
@@ -598,6 +849,14 @@ function inferFieldFromSamples(values: string[], usedFields: Set<MappableField>)
   const nonEmpty = values.map((v) => v.trim()).filter(Boolean);
   if (nonEmpty.length === 0) return 'ignore';
 
+  // IBAN-, Währungs- oder SF-Spalten niemals zuordnen
+  const nonContactCount = nonEmpty.filter(
+    (v) => isIbanValue(v) || isCurrencyOrNumericCodeValue(v),
+  ).length;
+  if (nonContactCount >= Math.max(1, Math.floor(nonEmpty.length * 0.4))) {
+    return 'ignore';
+  }
+
   const emailCount = nonEmpty.filter((v) => isValidEmail(v)).length;
   if (emailCount >= Math.max(1, Math.floor(nonEmpty.length * 0.5))) {
     return usedFields.has('email') ? 'email2' : 'email';
@@ -615,19 +874,17 @@ function inferFieldFromSamples(values: string[], usedFields: Set<MappableField>)
     return 'website';
   }
 
-  const phoneCount = nonEmpty.filter((v) => {
-    const digits = v.replace(/\D/g, '');
-    return digits.length >= 7 && /^[+\d\s()./-]+$/.test(v);
-  }).length;
+  // Datum VOR Telefon prüfen, damit Daten wie 14.05.1985 niemals als Telefonnummer erkannt werden
+  const dateCount = nonEmpty.filter((v) => isDateLikeValue(v) || Boolean(normalizeBirthday(v))).length;
+  if (dateCount >= Math.max(1, Math.floor(nonEmpty.length * 0.6))) {
+    return !usedFields.has('birthday') ? 'birthday' : 'ignore';
+  }
+
+  const phoneCount = nonEmpty.filter((v) => isPlausiblePhoneValue(v)).length;
   if (phoneCount >= Math.max(1, Math.floor(nonEmpty.length * 0.5))) {
     const looksMobile = nonEmpty.some((v) => /^(?:\+49|0049|0)\s*1[567]/.test(v));
     if (looksMobile && !usedFields.has('mobile')) return 'mobile';
     return usedFields.has('businessPhone') ? 'mobile' : 'businessPhone';
-  }
-
-  const birthdayCount = nonEmpty.filter((v) => Boolean(normalizeBirthday(v))).length;
-  if (birthdayCount >= Math.max(1, Math.floor(nonEmpty.length * 0.6)) && !usedFields.has('birthday')) {
-    return 'birthday';
   }
 
   const plzCount = nonEmpty.filter((v) => /^\d{5}$/.test(v)).length;
@@ -642,15 +899,18 @@ function inferFieldFromSamples(values: string[], usedFields: Set<MappableField>)
     return 'company';
   }
 
-  // Name heuristics when no header row exists
-  if (!usedFields.has('fullName') && !usedFields.has('firstName')) {
-    const twoWords = nonEmpty.filter((v) => /^[A-ZÄÖÜ][a-zäöüß-]+\s+[A-ZÄÖÜ][a-zäöüß-]+/.test(v)).length;
-    if (twoWords >= Math.max(1, Math.floor(nonEmpty.length * 0.5))) {
-      return 'fullName';
+  // Name-Heuristik nur für reine Textwerte ohne Ziffern
+  const pureNameWords = nonEmpty.filter((v) => /^[A-ZÄÖÜ][a-zäöüß-]+(?:\s+[A-ZÄÖÜ][a-zäöüß-]+)*$/.test(v));
+  if (pureNameWords.length >= Math.max(1, Math.floor(nonEmpty.length * 0.6))) {
+    if (!usedFields.has('fullName') && !usedFields.has('firstName')) {
+      const twoWords = pureNameWords.filter((v) => v.includes(' ')).length;
+      if (twoWords >= Math.max(1, Math.floor(nonEmpty.length * 0.5))) {
+        return 'fullName';
+      }
+      return 'firstName';
+    } else if (usedFields.has('firstName') && !usedFields.has('lastName')) {
+      return 'lastName';
     }
-    if (!usedFields.has('firstName')) return 'firstName';
-  } else if (usedFields.has('firstName') && !usedFields.has('lastName')) {
-    return 'lastName';
   }
 
   return 'ignore';
@@ -686,14 +946,15 @@ export function suggestColumnMapping(
 
   for (let i = 0; i < colCount; i++) {
     let field: MappableField = 'ignore';
+    const rawHeader = headers[i] ?? '';
     const pIdx = personGroups.isMultiPerson ? personGroups.columnPersonIndex[i] ?? null : null;
     const used =
       pIdx !== null
         ? (usedByPerson.get(pIdx) ?? new Set<MappableField>())
         : usedGlobal;
 
-    if (hasHeaderRow && headers[i]) {
-      const candidate = matchHeaderToField(headers[i], personGroups.isMultiPerson);
+    if (hasHeaderRow && rawHeader.trim()) {
+      const candidate = matchHeaderToField(rawHeader, personGroups.isMultiPerson);
       if (candidate !== 'ignore') {
         if (candidate === 'email' && used.has('email')) {
           field = 'email2';
@@ -705,7 +966,9 @@ export function suggestColumnMapping(
       }
     }
 
-    if (field === 'ignore') {
+    // Beispielwert-Heuristik NUR bei fehlender oder generischer Überschrift (z. B. "Spalte 1") anwenden.
+    // Unbekannte Abkürzungen wie "SF-Nr", "IBAN", "Tarif", "Vertragsbeginn" bleiben bewusst auf "ignore"!
+    if (field === 'ignore' && (!hasHeaderRow || isGenericHeaderName(rawHeader))) {
       const samples = sampleRows.slice(0, 6).map((r) => r[i] ?? '');
       field = inferFieldFromSamples(samples, used);
     }
@@ -859,11 +1122,17 @@ function applyCellToAccumulator(
   if (field === 'email' || field === 'email2') {
     acc.emails.push({ address: val });
   } else if (field === 'mobile') {
-    acc.phones.push({ number: val, type: 'mobile' });
+    if (!isIbanValue(val) && !isDateLikeValue(val) && !isCurrencyOrNumericCodeValue(val)) {
+      acc.phones.push({ number: val, type: 'mobile' });
+    }
   } else if (field === 'businessPhone') {
-    acc.phones.push({ number: val, type: 'business' });
+    if (!isIbanValue(val) && !isDateLikeValue(val) && !isCurrencyOrNumericCodeValue(val)) {
+      acc.phones.push({ number: val, type: 'business' });
+    }
   } else if (field === 'homePhone') {
-    acc.phones.push({ number: val, type: 'home' });
+    if (!isIbanValue(val) && !isDateLikeValue(val) && !isCurrencyOrNumericCodeValue(val)) {
+      acc.phones.push({ number: val, type: 'home' });
+    }
   } else if (field === 'street') {
     acc.streetParts.push(val);
   } else if (field === 'notes') {
