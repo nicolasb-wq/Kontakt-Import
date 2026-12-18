@@ -1,0 +1,23 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --fluent-accent: #0078d4;
+  --fluent-accent-hover: #106ebe;
+  --fluent-surface: #f5f7fa;
+  --fluent-card: #ffffff;
+}
+
+.dark {
+  --fluent-accent: #4cc2ff;
+  --fluent-accent-hover: #3aa8e0;
+  --fluent-surface: #14171c;
+  --fluent-card: #1e222a;
+}
+
+body {
+  font-family: 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  background-color: var(--fluent-surface);
+  margin: 0;
+}

@@ -1,0 +1,17 @@
+{
+  "name": "kontakt-import-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:backend": "npm --workspace=@kontakt-import/backend run dev",
+    "dev:desktop": "npm --workspace=@kontakt-import/desktop run dev",
+    "dev:web": "npm --workspace=@kontakt-import/desktop run dev:renderer",
+    "build": "npm --workspace=@kontakt-import/shared run build && npm --workspace=@kontakt-import/backend run build && npm --workspace=@kontakt-import/desktop run build",
+    "test": "npm --workspace=@kontakt-import/shared run test && npm --workspace=@kontakt-import/backend run test",
+    "typecheck": "npm --workspace=@kontakt-import/shared run typecheck && npm --workspace=@kontakt-import/backend run typecheck && npm --workspace=@kontakt-import/desktop run typecheck"
+  }
+}
