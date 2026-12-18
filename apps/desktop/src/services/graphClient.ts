@@ -265,10 +265,35 @@ export async function fetchExistingOutlookContacts(
   return all;
 }
 
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function scanOutlookMailboxSignatures(
   session: MicrosoftSession,
   limit = 20,
   defaultCountryCode?: string,
+  signal?: AbortSignal,
 ): Promise<Contact[]> {
   if (session.mode === 'local-outlook') {
     throw new Error(
@@ -276,7 +301,7 @@ export async function scanOutlookMailboxSignatures(
     );
   }
   if (session.mode === 'demo' || !session.accessToken) {
-    await new Promise((r) => setTimeout(r, 450));
+    await abortableDelay(450, signal);
     return [
       normalizeContact(
         {
@@ -338,10 +363,14 @@ export async function scanOutlookMailboxSignatures(
   }>(
     session.accessToken,
     `/me/messages?$top=${limit}&$select=subject,from,body&$orderby=receivedDateTime desc`,
+    { signal },
   );
 
   const combinedBlocks: string[] = [];
   for (const msg of data.value ?? []) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
     const rawBody = msg.body?.content ?? '';
     const plain =
       msg.body?.contentType === 'html' ? stripHtmlToText(rawBody) : rawBody;
@@ -360,6 +389,7 @@ export async function scanOutlookMailboxSignatures(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: joinedText, sourceFile: 'Outlook-Postfach' }),
+      signal,
     });
     if (res.ok) {
       const parsed = (await res.json()) as ExtractResponse;
@@ -367,7 +397,8 @@ export async function scanOutlookMailboxSignatures(
         normalizeContact(c, 'Outlook-Postfach', defaultCountryCode),
       );
     }
-  } catch {
+  } catch (err) {
+    if (isAbortError(err)) throw err;
     // Offline-Fallback
   }
 
@@ -381,6 +412,7 @@ export async function syncContactsToOutlook(params: {
   folderId: string;
   folderName: string;
   extraCategories: string[];
+  signal?: AbortSignal;
   onProgress?: (progress: SyncProgress) => void;
 }): Promise<{ report: SyncReport; historyEntry: ImportHistoryEntry }> {
   const {
@@ -390,6 +422,7 @@ export async function syncContactsToOutlook(params: {
     folderId,
     folderName,
     extraCategories,
+    signal,
     onProgress,
   } = params;
   const selected = contacts.filter((c) => c.selected);
@@ -400,6 +433,7 @@ export async function syncContactsToOutlook(params: {
     updated: 0,
     skipped: 0,
     errors: [],
+    aborted: false,
   };
   const createdOutlookIds: string[] = [];
   const updatedSnapshots: SyncUndoRecord[] = [];
@@ -446,8 +480,13 @@ export async function syncContactsToOutlook(params: {
       }
     }
 
-    const CHUNK = 25;
+    const CHUNK = 10;
     for (let offset = 0; offset < queue.length; offset += CHUNK) {
+      if (signal?.aborted) {
+        report.aborted = true;
+        break;
+      }
+
       const slice = queue.slice(offset, offset + CHUNK);
       const lastInSlice = slice[slice.length - 1];
       onProgress?.({
@@ -491,6 +530,11 @@ export async function syncContactsToOutlook(params: {
     }
   } else {
     for (let i = 0; i < selected.length; i++) {
+      if (signal?.aborted) {
+        report.aborted = true;
+        break;
+      }
+
       const contact = selected[i];
       onProgress?.({
         current: i + 1,
@@ -509,7 +553,15 @@ export async function syncContactsToOutlook(params: {
           : undefined;
 
       if (session.mode === 'demo' || !session.accessToken) {
-        await new Promise((r) => setTimeout(r, 140));
+        try {
+          await abortableDelay(140, signal);
+        } catch (err) {
+          if (isAbortError(err)) {
+            report.aborted = true;
+            break;
+          }
+          throw err;
+        }
         if (existingOutlook && contact.duplicateAction === 'update') {
           const merged = mergeContactWithOutlook(contact, existingOutlook, extraCategories);
           updatedSnapshots.push({
@@ -531,6 +583,7 @@ export async function syncContactsToOutlook(params: {
           await graphFetch(session.accessToken, `/me/contacts/${existingOutlook.id}`, {
             method: 'PATCH',
             body: JSON.stringify(merged.mergedPayload),
+            signal,
           });
           updatedSnapshots.push({
             outlookId: existingOutlook.id,
@@ -547,6 +600,7 @@ export async function syncContactsToOutlook(params: {
           const created = await graphFetch<{ id?: string }>(session.accessToken, endpoint, {
             method: 'POST',
             body: JSON.stringify(payload),
+            signal,
           });
           if (created.id) {
             createdOutlookIds.push(created.id);
@@ -554,6 +608,10 @@ export async function syncContactsToOutlook(params: {
           report.created++;
         }
       } catch (err) {
+        if (isAbortError(err)) {
+          report.aborted = true;
+          break;
+        }
         report.errors.push({
           contactId: contact.id,
           displayName: contact.displayName,

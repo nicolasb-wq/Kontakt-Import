@@ -64,9 +64,14 @@ export function Header({
             <BookUser className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-base font-semibold leading-tight text-slate-900 dark:text-slate-100">
-              {t.appName}
-            </h1>
+            <div className="flex items-center gap-1.5">
+              <h1 className="text-base font-semibold leading-tight text-slate-900 dark:text-slate-100">
+                {t.appName}
+              </h1>
+              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                v1.1.0
+              </span>
+            </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">{t.subtitle}</p>
           </div>
         </div>

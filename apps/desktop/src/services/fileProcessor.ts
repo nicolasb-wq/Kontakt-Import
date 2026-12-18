@@ -29,11 +29,32 @@ const PRESETS_KEY = 'kontakt_import_mapping_presets_v1';
 const TABULAR_EXTENSIONS = new Set(['csv', 'tsv', 'xlsx', 'xls', 'xlsm', 'xlsb', 'ods']);
 const ACCESS_EXTENSIONS = new Set(['accdb', 'mdb']);
 
+export interface ScanProgress {
+  current: number;
+  total: number;
+  currentFile: string;
+}
+
 export interface ProcessedBatch {
   contacts: Contact[];
   pendingTables: TabularInspection[];
   notices: string[];
   sources: Array<{ name: string; count: number; mode: 'local' | 'ai' | 'heuristic' }>;
+  aborted?: boolean;
+  processedCount: number;
+}
+
+export interface ProcessFilesOptions {
+  signal?: AbortSignal;
+  passwordsByFile?: Record<string, string>;
+  onProgress?: (progress: ScanProgress) => void;
+}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
 }
 
 /**
@@ -67,36 +88,56 @@ export async function decodeQrFromImageFile(file: File): Promise<string | null> 
 export async function processUploadedFiles(
   files: File[],
   defaultCountryCode?: string,
+  options?: ProcessFilesOptions,
 ): Promise<ProcessedBatch> {
   const allContacts: Contact[] = [];
   const pendingTables: TabularInspection[] = [];
   const notices: string[] = [];
   const sources: ProcessedBatch['sources'] = [];
+  let aborted = false;
+  let processedCount = 0;
 
-  for (const file of files) {
+  const { signal, passwordsByFile, onProgress } = options ?? {};
+
+  for (let i = 0; i < files.length; i++) {
+    if (signal?.aborted) {
+      aborted = true;
+      notices.push('Scan-Vorgang durch Nutzer gestoppt.');
+      break;
+    }
+
+    const file = files[i];
+    onProgress?.({ current: i + 1, total: files.length, currentFile: file.name });
+
     const kind = classifyFile(file.name);
     const ext = getFileExtension(file.name);
 
     try {
       if (ACCESS_EXTENSIONS.has(ext)) {
+        const password = passwordsByFile?.[file.name]?.trim() || undefined;
         if (window.kontaktDesktop?.inspectAccdb) {
           const buf = new Uint8Array(await file.arrayBuffer());
           const extracted = await window.kontaktDesktop.inspectAccdb({
             fileName: file.name,
-            bytes: Array.from(buf),
+            bytes: buf,
+            password,
           });
           const inspection = inspectRawSheets(file.name, extracted.sheets, 'accdb');
           if (inspection.sheets.length === 0) {
-            notices.push(`In der Access-Datenbank "${file.name}" wurden keine Kontakttabellen gefunden.`);
+            notices.push(
+              `In der Access-Datenbank "${file.name}" wurden keine Kontakttabellen gefunden.`,
+            );
           } else {
             pendingTables.push(inspection);
           }
         } else {
           const formData = new FormData();
           formData.append('file', file);
+          if (password) formData.append('password', password);
           const res = await fetch(`${BACKEND_URL}/api/extract/accdb`, {
             method: 'POST',
             body: formData,
+            signal,
           });
           if (!res.ok) {
             const err = (await res.json().catch(() => ({}))) as { error?: string };
@@ -104,11 +145,14 @@ export async function processUploadedFiles(
           }
           const inspection = (await res.json()) as TabularInspection;
           if (inspection.sheets.length === 0) {
-            notices.push(`In der Access-Datenbank "${file.name}" wurden keine Kontakttabellen gefunden.`);
+            notices.push(
+              `In der Access-Datenbank "${file.name}" wurden keine Kontakttabellen gefunden.`,
+            );
           } else {
             pendingTables.push(inspection);
           }
         }
+        processedCount++;
         continue;
       }
 
@@ -120,6 +164,7 @@ export async function processUploadedFiles(
         } else {
           pendingTables.push(inspection);
         }
+        processedCount++;
         continue;
       }
 
@@ -140,6 +185,7 @@ export async function processUploadedFiles(
 
         allContacts.push(...parsed);
         sources.push({ name: file.name, count: parsed.length, mode: 'local' });
+        processedCount++;
         continue;
       }
 
@@ -155,6 +201,7 @@ export async function processUploadedFiles(
           if (qrContacts.length > 0) {
             allContacts.push(...qrContacts);
             sources.push({ name: `${file.name} (QR)`, count: qrContacts.length, mode: 'local' });
+            processedCount++;
             continue;
           }
         }
@@ -166,6 +213,7 @@ export async function processUploadedFiles(
           const res = await fetch(`${BACKEND_URL}/api/extract/file`, {
             method: 'POST',
             body: formData,
+            signal,
           });
           if (!res.ok) {
             const err = (await res.json().catch(() => ({}))) as { error?: string };
@@ -179,11 +227,13 @@ export async function processUploadedFiles(
           sources.push({ name: file.name, count: normalized.length, mode: data.mode });
           if (data.warnings?.length) notices.push(...data.warnings);
         } catch (err) {
+          if (isAbortError(err)) throw err;
           const msg = err instanceof Error ? err.message : String(err);
           notices.push(
             `Foto "${file.name}" enthält keinen QR-Code und KI-Vision war nicht erreichbar (${msg}).`,
           );
         }
+        processedCount++;
         continue;
       }
 
@@ -193,6 +243,7 @@ export async function processUploadedFiles(
         if (emlContacts.length > 0) {
           allContacts.push(...emlContacts);
           sources.push({ name: file.name, count: emlContacts.length, mode: 'local' });
+          processedCount++;
           continue;
         }
       }
@@ -209,7 +260,7 @@ export async function processUploadedFiles(
         const buf = new Uint8Array(await file.arrayBuffer());
         const extracted = await window.kontaktDesktop.extractDocument({
           fileName: file.name,
-          bytes: Array.from(buf),
+          bytes: buf,
         });
         localText = extracted.text ?? '';
       } else if (ext === 'txt' || ext === 'md' || ext === 'eml' || ext === 'log') {
@@ -224,6 +275,7 @@ export async function processUploadedFiles(
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ text: localText, sourceFile: file.name }),
+            signal,
           });
           if (res.ok) {
             const data = (await res.json()) as ExtractResponse;
@@ -232,15 +284,18 @@ export async function processUploadedFiles(
             );
             allContacts.push(...normalized);
             sources.push({ name: file.name, count: normalized.length, mode: data.mode });
+            processedCount++;
             continue;
           }
-        } catch {
+        } catch (err) {
+          if (isAbortError(err)) throw err;
           // Stiller Offline-Fallback ohne Fehler
         }
 
         const offline = parseUnstructuredTextHeuristic(localText, file.name, defaultCountryCode);
         allContacts.push(...offline);
         sources.push({ name: file.name, count: offline.length, mode: 'local' });
+        processedCount++;
         continue;
       }
 
@@ -250,6 +305,7 @@ export async function processUploadedFiles(
       const res = await fetch(`${BACKEND_URL}/api/extract/file`, {
         method: 'POST',
         body: formData,
+        signal,
       });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
@@ -262,25 +318,41 @@ export async function processUploadedFiles(
       allContacts.push(...normalized);
       sources.push({ name: file.name, count: normalized.length, mode: data.mode });
       if (data.warnings?.length) notices.push(...data.warnings);
+      processedCount++;
     } catch (err) {
+      if (isAbortError(err)) {
+        aborted = true;
+        notices.push('Scan-Vorgang durch Nutzer gestoppt.');
+        break;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       notices.push(`Fehler bei "${file.name}": ${msg}`);
+      processedCount++;
     }
   }
 
-  return { contacts: allContacts, pendingTables, notices, sources };
+  return {
+    contacts: allContacts,
+    pendingTables,
+    notices,
+    sources,
+    aborted,
+    processedCount,
+  };
 }
 
 export async function processPastedText(
   text: string,
   sourceLabel = 'Zwischenablage',
   defaultCountryCode?: string,
+  signal?: AbortSignal,
 ): Promise<ProcessedBatch> {
   try {
     const res = await fetch(`${BACKEND_URL}/api/extract/text`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, sourceFile: sourceLabel }),
+      signal,
     });
     if (res.ok) {
       const data = (await res.json()) as ExtractResponse;
@@ -292,9 +364,20 @@ export async function processPastedText(
         pendingTables: [],
         notices: data.warnings ?? [],
         sources: [{ name: sourceLabel, count: normalized.length, mode: data.mode }],
+        processedCount: 1,
       };
     }
-  } catch {
+  } catch (err) {
+    if (isAbortError(err)) {
+      return {
+        contacts: [],
+        pendingTables: [],
+        notices: ['Text-Analyse durch Nutzer gestoppt.'],
+        sources: [],
+        aborted: true,
+        processedCount: 0,
+      };
+    }
     // Offline-Fallback
   }
 
@@ -307,6 +390,7 @@ export async function processPastedText(
         ? ['Keine eindeutigen Kontaktdaten im eingefügten Text gefunden.']
         : [],
     sources: [{ name: sourceLabel, count: fallback.length, mode: 'heuristic' }],
+    processedCount: 1,
   };
 }
 

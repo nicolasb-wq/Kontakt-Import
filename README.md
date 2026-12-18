@@ -11,11 +11,11 @@ Voraussetzung: [Node.js 20+](https://nodejs.org/)
 Öffne **PowerShell / Terminal** (egal in welchem Ordner) und führe diesen **einen Befehl** aus:
 
 ```bash
-npx -y github:nicolasb-wq/Kontakt-Import
+npx -y --prefer-online github:nicolasb-wq/Kontakt-Import
 ```
 
 ### Was passiert automatisch?
-1. Lädt die Software herunter und installiert sie sauber in deinen Benutzerordner (`%LOCALAPPDATA%\Kontakt-Import` unter Windows bzw. `~/.kontakt-import` unter macOS/Linux).
+1. Lädt die Software herunter (mit `--prefer-online` immer garantiert in der neuesten Version) und installiert sie sauber in deinen Benutzerordner (`%LOCALAPPDATA%\Kontakt-Import` unter Windows bzw. `~/.kontakt-import` unter macOS/Linux).
 2. Stellt genau eine Frage: **„Soll ein Desktop-Button erstellt werden? (Ja / Nein)“**
 3. Baut die App automatisch fertig, erstellt auf Wunsch den Desktop-Button (startet komplett **ohne Terminal**) und **öffnet Kontakt-Import direkt im Anschluss**.
 
@@ -23,15 +23,16 @@ npx -y github:nicolasb-wq/Kontakt-Import
 
 ## Funktionsumfang
 
+- **Start- & Stop-Steuerung:** Expliziter **Start**- & **Stop**-Knopf sowohl für das Scannen ausgewählter Dateien/Ordner als auch für die Übertragung zu Outlook — laufende Vorgänge lassen sich jederzeit sauber anhalten und wieder fortsetzen.
 - **100 % offline & lokal verarbeitete Formate (jedes gängige Dokument):**
-  - **Microsoft Access (`.accdb`, `.mdb`)** — wählt einzelne Access-Tabellen direkt offline aus inkl. interaktivem Spalten-Mapping
+  - **Microsoft Access (`.accdb`, `.mdb`)** — wählt einzelne Access-Tabellen direkt offline aus (inkl. optionalem Passwort-Feld, fehlertoleranter Spalten-Erkennung & Windows-Access-Treiber-Fallback) und bietet einen **integrierten Tabellen-Editor** (*Daten ansehen & bearbeiten*) plus Multi-Tabellen-Import
   - **Tabellen:** Excel (`.xlsx`, `.xls`, `.xlsm`, `.xlsb`), LibreOffice Calc (`.ods`), CSV / TSV (inkl. automatischer Windows-1252-/Umlaut-Reparatur & CSV ohne Kopfzeile)
   - **Kontakt- & Datenformate:** vCard (`.vcf`/`.vcard`), Thunderbird LDIF (`.ldif`), JSON, XML
   - **Dokumente & E-Mails:** PDF, Word (`.docx`), LibreOffice Writer (`.odt`), Rich Text (`.rtf`), PowerPoint (`.pptx`), Outlook-E-Mails (`.msg`, `.eml`), HTML, TXT & Copy & Paste (E-Mail-Signaturen & kompakte Kontaktlisten)
   - **Bilder & QR-Codes:** QR-Codes (`BEGIN:VCARD` / `MECARD:`) 100 % offline + optional KI-Vision für Visitenkarten-Fotos
   - **Ganze Ordner** auf einmal importieren + Muster-Excel / Muster-CSV herunterladen
 - **Sortieren, Smart-Merge & Sicherheit:**
-  - Interaktives Spalten-Mapping mit speicherbaren Vorlagen & Presets (Outlook, Google Contacts alt/neu, HubSpot, Salesforce)
+  - Interaktives Spalten-Mapping mit speicherbaren Vorlagen & Presets (Outlook, Google Contacts alt/neu, HubSpot, Salesforce) und Inline-Tabelleneditor
   - Duplikat-Erkennung in Dateien **und** gegen bestehende Outlook-Kontakte
   - **Feld-für-Feld Smart-Merge** inkl. Vorher/Nachher-Vorschau (bestehende Outlook-Daten bleiben erhalten)
   - **Automatisches Backup & 1-Klick-Undo (Rückgängig)** + **Komplett-Backup des Outlook-Adressbuchs**

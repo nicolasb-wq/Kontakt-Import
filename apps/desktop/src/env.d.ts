@@ -14,11 +14,12 @@ export interface DesktopBridge {
   }) => Promise<{ accessToken: string; expiresIn: number }>;
   extractDocument: (params: {
     fileName: string;
-    bytes: number[];
+    bytes: Uint8Array | number[];
   }) => Promise<{ text: string; format?: string }>;
   inspectAccdb: (params: {
     fileName: string;
-    bytes: number[];
+    bytes: Uint8Array | number[];
+    password?: string;
   }) => Promise<{ sheets: Array<{ name: string; rows: string[][] }> }>;
   localOutlookConnect: () => Promise<{ userName: string; userEmail: string }>;
   localOutlookListFolders: () => Promise<OutlookFolder[]>;

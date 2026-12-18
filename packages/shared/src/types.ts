@@ -149,6 +149,7 @@ export interface SyncReport {
   updated: number;
   skipped: number;
   errors: SyncItemError[];
+  aborted?: boolean;
 }
 
 export type SupportedInputKind = 'structured' | 'unstructured' | 'image';

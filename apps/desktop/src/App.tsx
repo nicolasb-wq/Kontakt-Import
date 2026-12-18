@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   detectDuplicates,
   isJunkContact,
@@ -22,6 +22,7 @@ import {
   createSampleContacts,
   processPastedText,
   processUploadedFiles,
+  type ScanProgress,
 } from './services/fileProcessor';
 import {
   connectLocalWindowsOutlook,
@@ -42,6 +43,10 @@ export function App() {
 
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [pendingTables, setPendingTables] = useState<TabularInspection[]>([]);
+  const [queuedFiles, setQueuedFiles] = useState<File[]>([]);
+  const [passwordsByFile, setPasswordsByFile] = useState<Record<string, string>>({});
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
   const [sources, setSources] = useState<
     Array<{ name: string; count: number; mode: 'local' | 'ai' | 'heuristic' }>
   >([]);
@@ -90,37 +95,69 @@ export function App() {
     }
   };
 
-  const handleFilesSelected = async (files: File[]) => {
+  const handleQueueFiles = (files: File[]) => {
+    setQueuedFiles((prev) => [...prev, ...files]);
+  };
+
+  const handleRemoveQueuedFile = (index: number) => {
+    setQueuedFiles((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleClearQueue = () => {
+    setQueuedFiles([]);
+  };
+
+  const handleChangeFilePassword = (fileName: string, password: string) => {
+    setPasswordsByFile((prev) => ({ ...prev, [fileName]: password }));
+  };
+
+  const handleStartScan = async () => {
+    if (queuedFiles.length === 0 || isProcessing) return;
+    const filesToScan = [...queuedFiles];
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+
     setIsProcessing(true);
+    setScanProgress({ current: 1, total: filesToScan.length, currentFile: filesToScan[0].name });
     try {
-      const batch = await processUploadedFiles(files, defaultCountryCode);
+      const batch = await processUploadedFiles(filesToScan, defaultCountryCode, {
+        signal: controller.signal,
+        passwordsByFile,
+        onProgress: setScanProgress,
+      });
       appendContacts(batch.contacts, batch.sources, batch.notices);
+      setQueuedFiles((prev) => prev.slice(batch.processedCount));
       if (batch.pendingTables.length > 0) {
         setPendingTables((prev) => [...prev, ...batch.pendingTables]);
-      } else if (batch.contacts.length > 0) {
+      } else if (!batch.aborted && batch.contacts.length > 0) {
         setStep(2);
       }
     } finally {
+      scanAbortRef.current = null;
+      setScanProgress(null);
       setIsProcessing(false);
     }
   };
 
+  const handleStopScan = () => {
+    scanAbortRef.current?.abort();
+  };
+
   const handlePickFolder = async () => {
     if (!window.kontaktDesktop?.pickFolderFiles) return;
-    setIsProcessing(true);
-    try {
-      const picked = await window.kontaktDesktop.pickFolderFiles();
-      if (picked.length === 0) return;
-      const files = picked.map(
-        (item) =>
-          new File([new Uint8Array(item.bytes)], item.name, {
-            type: item.mimeType || 'application/octet-stream',
-          }),
-      );
-      await handleFilesSelected(files);
-    } finally {
-      setIsProcessing(false);
-    }
+    const picked = await window.kontaktDesktop.pickFolderFiles();
+    if (picked.length === 0) return;
+    const files = picked.map(
+      (item) =>
+        new File([new Uint8Array(item.bytes)], item.name, {
+          type: item.mimeType || 'application/octet-stream',
+        }),
+    );
+    handleQueueFiles(files);
+  };
+
+  const handleImportKeepOpen = (mappedContacts: Contact[], sourceLabel: string) => {
+    appendContacts(mappedContacts, [{ name: sourceLabel, count: mappedContacts.length, mode: 'local' }], []);
   };
 
   const handleConfirmMapping = (mappedContacts: Contact[], sourceLabel: string) => {
@@ -145,18 +182,22 @@ export function App() {
   };
 
   const handlePasteSubmit = async (text: string) => {
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
     setIsProcessing(true);
     try {
       const batch = await processPastedText(
         text,
         language === 'de' ? 'Zwischenablage' : 'Clipboard',
         defaultCountryCode,
+        controller.signal,
       );
       appendContacts(batch.contacts, batch.sources, batch.notices);
-      if (batch.contacts.length > 0) {
+      if (!batch.aborted && batch.contacts.length > 0) {
         setStep(2);
       }
     } finally {
+      scanAbortRef.current = null;
       setIsProcessing(false);
     }
   };
@@ -204,6 +245,8 @@ export function App() {
   const handleLoginDemo = async () => activateSession(createDemoSession());
 
   const handleScanMailbox = async () => {
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
     setIsScanningMailbox(true);
     try {
       const activeSession = session ?? (await handleLoginDemo());
@@ -211,6 +254,7 @@ export function App() {
         activeSession,
         20,
         defaultCountryCode,
+        controller.signal,
       );
       appendContacts(
         scanned,
@@ -219,11 +263,16 @@ export function App() {
       );
       if (scanned.length > 0) setStep(2);
     } catch (err) {
-      setNotices((prev) => [
-        ...prev,
-        err instanceof Error ? err.message : String(err),
-      ]);
+      if (!(err instanceof DOMException && err.name === 'AbortError') && !(err instanceof Error && err.name === 'AbortError')) {
+        setNotices((prev) => [
+          ...prev,
+          err instanceof Error ? err.message : String(err),
+        ]);
+      } else {
+        setNotices((prev) => [...prev, 'Postfach-Scan durch Nutzer gestoppt.']);
+      }
     } finally {
+      scanAbortRef.current = null;
       setIsScanningMailbox(false);
     }
   };
@@ -345,7 +394,10 @@ export function App() {
   };
 
   const handleStartNew = () => {
+    scanAbortRef.current?.abort();
     setContacts([]);
+    setPendingTables([]);
+    setQueuedFiles([]);
     setSources([]);
     setNotices([]);
     setStep(1);
@@ -383,7 +435,15 @@ export function App() {
             contactCount={contacts.length}
             sources={sources}
             notices={notices}
-            onFilesSelected={handleFilesSelected}
+            queuedFiles={queuedFiles}
+            passwordsByFile={passwordsByFile}
+            scanProgress={scanProgress}
+            onQueueFiles={handleQueueFiles}
+            onRemoveQueuedFile={handleRemoveQueuedFile}
+            onClearQueue={handleClearQueue}
+            onChangeFilePassword={handleChangeFilePassword}
+            onStartScan={handleStartScan}
+            onStopScan={handleStopScan}
             onPickFolder={handlePickFolder}
             onScanMailbox={handleScanMailbox}
             onPasteSubmit={handlePasteSubmit}
@@ -442,6 +502,7 @@ export function App() {
           language={language}
           defaultCountryCode={defaultCountryCode}
           onCancel={handleCancelMapping}
+          onImportKeepOpen={handleImportKeepOpen}
           onConfirm={handleConfirmMapping}
         />
       )}

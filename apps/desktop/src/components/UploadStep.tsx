@@ -2,17 +2,28 @@ import { useRef, useState } from 'react';
 import {
   ArrowRight,
   ClipboardPaste,
+  Database,
   Download,
   FileSpreadsheet,
   FolderOpen,
   Inbox,
+  KeyRound,
   Loader2,
+  Play,
   Sparkles,
+  Square,
+  Trash2,
   UploadCloud,
   Wand2,
+  X,
 } from 'lucide-react';
-import { createSampleCsvText, createSampleExcelBuffer } from '@kontakt-import/shared';
+import {
+  createSampleCsvText,
+  createSampleExcelBuffer,
+  getFileExtension,
+} from '@kontakt-import/shared';
 import { translations, type Language } from '../i18n';
+import type { ScanProgress } from '../services/fileProcessor';
 
 interface SourceSummary {
   name: string;
@@ -27,7 +38,15 @@ interface UploadStepProps {
   contactCount: number;
   sources: SourceSummary[];
   notices: string[];
-  onFilesSelected: (files: File[]) => Promise<void>;
+  queuedFiles: File[];
+  passwordsByFile: Record<string, string>;
+  scanProgress: ScanProgress | null;
+  onQueueFiles: (files: File[]) => void;
+  onRemoveQueuedFile: (index: number) => void;
+  onClearQueue: () => void;
+  onChangeFilePassword: (fileName: string, password: string) => void;
+  onStartScan: () => Promise<void>;
+  onStopScan: () => void;
   onPickFolder: () => Promise<void>;
   onScanMailbox: () => Promise<void>;
   onPasteSubmit: (text: string) => Promise<void>;
@@ -42,7 +61,15 @@ export function UploadStep({
   contactCount,
   sources,
   notices,
-  onFilesSelected,
+  queuedFiles,
+  passwordsByFile,
+  scanProgress,
+  onQueueFiles,
+  onRemoveQueuedFile,
+  onClearQueue,
+  onChangeFilePassword,
+  onStartScan,
+  onStopScan,
   onPickFolder,
   onScanMailbox,
   onPasteSubmit,
@@ -55,19 +82,19 @@ export function UploadStep({
   const [dragging, setDragging] = useState(false);
   const [pastedText, setPastedText] = useState('');
 
-  const handleDrop = async (e: React.DragEvent) => {
+  const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragging(false);
     const files = Array.from(e.dataTransfer.files);
     if (files.length > 0) {
-      await onFilesSelected(files);
+      onQueueFiles(files);
     }
   };
 
-  const handleFileInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     if (files.length > 0) {
-      await onFilesSelected(files);
+      onQueueFiles(files);
       e.target.value = '';
     }
   };
@@ -238,6 +265,163 @@ export function UploadStep({
           </span>
         </div>
       </div>
+
+      {/* Start / Stop Control & File Queue Panel */}
+      {(queuedFiles.length > 0 || isProcessing || isScanningMailbox) && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-[#1e222a]">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {t.queueTitle} ({queuedFiles.length})
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{t.queueHint}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isProcessing}
+                onClick={() => inputRef.current?.click()}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                {t.addMoreToQueue}
+              </button>
+              {queuedFiles.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={onClearQueue}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  {t.queueClear}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {queuedFiles.length > 0 && (
+            <ul className="mt-3 max-h-56 space-y-2 overflow-y-auto pr-1">
+              {queuedFiles.map((file, idx) => {
+                const ext = getFileExtension(file.name);
+                const isAccdb = ext === 'accdb' || ext === 'mdb';
+                const sizeKb = Math.max(1, Math.round(file.size / 1024));
+                return (
+                  <li
+                    key={`${file.name}-${idx}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-900/50"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      {isAccdb ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-bold text-purple-800 dark:bg-purple-950/70 dark:text-purple-200">
+                          <Database className="h-3 w-3" />
+                          {ext.toUpperCase()}
+                        </span>
+                      ) : (
+                        <span className="shrink-0 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                          {(ext || 'DOC').toUpperCase()}
+                        </span>
+                      )}
+                      <span className="truncate font-medium text-slate-800 dark:text-slate-100">
+                        {file.name}
+                      </span>
+                      <span className="shrink-0 text-[11px] text-slate-400">({sizeKb} KB)</span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {isAccdb && (
+                        <div className="relative flex items-center">
+                          <KeyRound className="pointer-events-none absolute left-2 h-3 w-3 text-slate-400" />
+                          <input
+                            type="password"
+                            disabled={isProcessing}
+                            value={passwordsByFile[file.name] ?? ''}
+                            onChange={(e) => onChangeFilePassword(file.name, e.target.value)}
+                            placeholder={t.accdbPasswordPlaceholder}
+                            className="w-40 rounded-lg border border-slate-200 bg-white py-1 pr-2 pl-6 text-[11px] text-slate-900 focus:border-[#0078d4] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          />
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => onRemoveQueuedFile(idx)}
+                        className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-40 dark:hover:bg-red-950/40"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {/* Live Scan Progress */}
+          {(isProcessing || isScanningMailbox) && (
+            <div className="mt-4 space-y-1.5 rounded-xl bg-slate-50 p-3 dark:bg-slate-900/60">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-200">
+                <span className="flex items-center gap-2 truncate">
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#0078d4]" />
+                  {scanProgress
+                    ? t.scanProgress
+                        .replace('{current}', String(scanProgress.current))
+                        .replace('{total}', String(scanProgress.total))
+                        .replace('{file}', scanProgress.currentFile)
+                    : isScanningMailbox
+                      ? t.mailboxScanning
+                      : t.processing}
+                </span>
+                {scanProgress && scanProgress.total > 0 && (
+                  <span className="shrink-0 pl-2">
+                    {Math.round((scanProgress.current / scanProgress.total) * 100)}%
+                  </span>
+                )}
+              </div>
+              {scanProgress && scanProgress.total > 0 && (
+                <div className="h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                  <div
+                    className="h-full bg-[#0078d4] transition-all dark:bg-[#4cc2ff]"
+                    style={{
+                      width: `${Math.round((scanProgress.current / scanProgress.total) * 100)}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Start & Stop Buttons */}
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={isProcessing || isScanningMailbox || queuedFiles.length === 0}
+              onClick={onStartScan}
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {isProcessing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Play className="h-4 w-4 fill-current" />
+              )}
+              {t.startScan}
+            </button>
+
+            <button
+              type="button"
+              disabled={!isProcessing && !isScanningMailbox}
+              onClick={onStopScan}
+              className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition-colors ${
+                isProcessing || isScanningMailbox
+                  ? 'bg-red-600 text-white shadow-sm hover:bg-red-700'
+                  : 'cursor-not-allowed border border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500'
+              }`}
+            >
+              <Square className="h-4 w-4 fill-current" />
+              {t.stopScan}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Two-Column Secondary Options: Paste + Outlook Mailbox Scan */}
       <div className="grid gap-4 md:grid-cols-2">

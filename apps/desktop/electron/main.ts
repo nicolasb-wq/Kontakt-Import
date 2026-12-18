@@ -280,9 +280,16 @@ ipcMain.handle(
  */
 ipcMain.handle(
   'file:inspect-accdb',
-  async (_event, { fileName, bytes }: { fileName: string; bytes: number[] | Uint8Array }) => {
+  async (
+    _event,
+    {
+      fileName,
+      bytes,
+      password,
+    }: { fileName: string; bytes: number[] | Uint8Array; password?: string },
+  ) => {
     const buffer = Buffer.from(bytes);
-    const sheets = await inspectAccessDatabase(fileName, buffer);
+    const sheets = await inspectAccessDatabase(fileName, buffer, password);
     return { sheets };
   },
 );

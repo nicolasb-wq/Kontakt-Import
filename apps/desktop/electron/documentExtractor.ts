@@ -1,7 +1,13 @@
 import MsgReader from '@kenjiuno/msgreader';
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 export interface RawSheetData {
   name: string;
@@ -36,49 +42,244 @@ function formatAccessCellValue(value: unknown): string {
   return String(value).trim();
 }
 
+const ACCESS_PS_FALLBACK = `
+param([Parameter(Mandatory=$true)][string]$InputJsonPath)
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+$cfg = Get-Content -Path $InputJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$dbPath = [string]$cfg.dbPath
+$pw = [string]$cfg.password
+$pwEsc = $pw.Replace("'", "''")
+
+function Open-AccessConnection([string]$path, [string]$pwd) {
+  $providers = @('Microsoft.ACE.OLEDB.16.0', 'Microsoft.ACE.OLEDB.12.0')
+  foreach ($prov in $providers) {
+    try {
+      $cs = "Provider=$prov;Data Source=$path;"
+      if ($pwd) { $cs += "Jet OLEDB:Database Password=$pwd;" }
+      $conn = New-Object System.Data.OleDb.OleDbConnection($cs)
+      $conn.Open()
+      return @{ type = 'oledb'; conn = $conn }
+    } catch {}
+  }
+
+  try {
+    $ocs = "Driver={Microsoft Access Driver (*.mdb, *.accdb)};Dbq=$path;"
+    if ($pwd) { $ocs += "Pwd=$pwd;" }
+    $conn = New-Object System.Data.Odbc.OdbcConnection($ocs)
+    $conn.Open()
+    return @{ type = 'odbc'; conn = $conn }
+  } catch {
+    throw "Kein Access OLEDB/ODBC-Treiber verfuegbar oder Datei gesperrt: $($_.Exception.Message)"
+  }
+}
+
+$opened = Open-AccessConnection $dbPath $pwEsc
+$conn = $opened.conn
+$sheets = New-Object System.Collections.ArrayList
+
+try {
+  $schema = $conn.GetSchema("Tables")
+  foreach ($tableRow in $schema.Rows) {
+    $tType = [string]$tableRow["TABLE_TYPE"]
+    $tName = [string]$tableRow["TABLE_NAME"]
+    if ($tType -ne "TABLE" -and $tType -ne "VIEW") { continue }
+    if (-not $tName -or $tName.StartsWith("MSys") -or $tName.StartsWith("~")) { continue }
+
+    try {
+      $cmd = $conn.CreateCommand()
+      $safeName = $tName.Replace("]", "]]")
+      $cmd.CommandText = "SELECT * FROM [$safeName]"
+      $reader = $cmd.ExecuteReader()
+      $colCount = $reader.FieldCount
+      if ($colCount -le 0) { $reader.Close(); continue }
+
+      $headers = @()
+      for ($c = 0; $c -lt $colCount; $c++) {
+        $headers += [string]$reader.GetName($c)
+      }
+
+      $rows = New-Object System.Collections.ArrayList
+      [void]$rows.Add($headers)
+
+      while ($reader.Read()) {
+        $r = @()
+        for ($c = 0; $c -lt $colCount; $c++) {
+          if ($reader.IsDBNull($c)) {
+            $r += ""
+          } else {
+            $val = $reader.GetValue($c)
+            if ($val -is [byte[]]) {
+              $r += ""
+            } elseif ($val -is [datetime]) {
+              $r += $val.ToString("yyyy-MM-dd")
+            } elseif ($val -is [bool]) {
+              if ($val) { $r += "Ja" } else { $r += "Nein" }
+            } else {
+              $r += [string]$val
+            }
+          }
+        }
+        [void]$rows.Add($r)
+      }
+      $reader.Close()
+
+      if ($rows.Count -gt 1) {
+        [void]$sheets.Add(@{ name = $tName; rows = $rows.ToArray() })
+      }
+    } catch {}
+  }
+} finally {
+  $conn.Close()
+}
+
+ConvertTo-Json -InputObject $sheets.ToArray() -Depth 8 -Compress
+`;
+
+async function inspectAccessViaWindowsEngine(
+  fileName: string,
+  buffer: Buffer,
+  password?: string,
+): Promise<RawSheetData[]> {
+  if (process.platform !== 'win32') return [];
+
+  const ext = path.extname(fileName).toLowerCase() === '.mdb' ? '.mdb' : '.accdb';
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ki-accdb-'));
+  const dbPath = path.join(tmpDir, `input${ext}`);
+  const psPath = path.join(tmpDir, 'read-access.ps1');
+  const cfgPath = path.join(tmpDir, 'cfg.json');
+
+  try {
+    await fs.writeFile(dbPath, buffer);
+    await fs.writeFile(psPath, `\uFEFF${ACCESS_PS_FALLBACK}`, 'utf8');
+    await fs.writeFile(
+      cfgPath,
+      `\uFEFF${JSON.stringify({ dbPath, password: password || '' })}`,
+      'utf8',
+    );
+
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        psPath,
+        '-InputJsonPath',
+        cfgPath,
+      ],
+      { maxBuffer: 25 * 1024 * 1024, windowsHide: true, timeout: 60000 },
+    );
+
+    const trimmed = stdout.trim();
+    if (!trimmed) return [];
+    const parsed = JSON.parse(trimmed) as RawSheetData | RawSheetData[];
+    return Array.isArray(parsed) ? parsed : [parsed];
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 /**
  * Liest alle Benutzertabellen einer Microsoft Access Datei (.accdb / .mdb) 100 % offline aus.
+ * Fehlertolerant pro Tabelle/Spalte + Windows Access Engine Fallback (OLEDB/ODBC).
  */
 export async function inspectAccessDatabase(
   fileName: string,
   buffer: Buffer,
+  password?: string,
 ): Promise<RawSheetData[]> {
+  const sheets: RawSheetData[] = [];
+  let primaryError: string | null = null;
+
   try {
     const mdbMod = await dynamicImport<{
-      default: new (buf: Buffer) => {
+      default: new (buf: Buffer, opts?: { password?: string }) => {
         getTableNames(): string[];
         getTable(name: string): {
           getColumnNames(): string[];
-          getData(): Array<Record<string, unknown>>;
+          getData(opts?: { columns?: string[]; rowLimit?: number }): Array<Record<string, unknown>>;
         };
       };
     }>('mdb-reader');
+
     const MDBReader = mdbMod.default;
-    const reader = new MDBReader(buffer);
+    const reader = new MDBReader(buffer, password ? { password } : undefined);
     const tableNames = reader.getTableNames();
-    const sheets: RawSheetData[] = [];
 
     for (const tableName of tableNames) {
       if (tableName.startsWith('MSys') || tableName.startsWith('~')) continue;
-      const table = reader.getTable(tableName);
-      const colNames = table.getColumnNames();
-      const records = table.getData();
-      if (colNames.length === 0 || records.length === 0) continue;
 
-      const rows: string[][] = [colNames];
-      for (const rec of records) {
-        rows.push(colNames.map((col) => formatAccessCellValue(rec[col])));
+      try {
+        const table = reader.getTable(tableName);
+        const colNames = table.getColumnNames();
+        if (colNames.length === 0) continue;
+
+        let activeCols = colNames;
+        let records: Array<Record<string, unknown>> = [];
+
+        try {
+          records = table.getData();
+        } catch {
+          // Einzelne komplexe Access-Spalten (z. B. Anlagen/OLE) überspringen und restliche Spalten lesen
+          activeCols = [];
+          for (const col of colNames) {
+            try {
+              table.getData({ columns: [col], rowLimit: 1 });
+              activeCols.push(col);
+            } catch {
+              // Nicht unterstützten Spaltentyp auslassen
+            }
+          }
+          if (activeCols.length === 0) continue;
+          records = table.getData({ columns: activeCols });
+        }
+
+        if (records.length === 0) continue;
+
+        const rows: string[][] = [activeCols];
+        for (const rec of records) {
+          rows.push(activeCols.map((col) => formatAccessCellValue(rec[col])));
+        }
+        sheets.push({ name: tableName, rows });
+      } catch {
+        // Einzelne beschädigte oder verknüpfte Systemtabelle überspringen
       }
-      sheets.push({ name: tableName, rows });
     }
-
-    return sheets;
   } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
+    primaryError = err instanceof Error ? err.message : String(err);
+  }
+
+  if (sheets.length > 0) {
+    return sheets;
+  }
+
+  if (process.platform === 'win32') {
+    try {
+      const winSheets = await inspectAccessViaWindowsEngine(fileName, buffer, password);
+      if (winSheets.length > 0) {
+        return winSheets;
+      }
+    } catch (winErr) {
+      if (!primaryError) {
+        primaryError = winErr instanceof Error ? winErr.message : String(winErr);
+      }
+    }
+  }
+
+  if (primaryError) {
     throw new Error(
-      `Access-Datenbank "${fileName}" konnte nicht gelesen werden (${detail}). Tipp: Prüfe ob die Datenbank passwortgeschützt ist.`,
+      `Access-Datenbank "${fileName}" konnte nicht gelesen werden (${primaryError}). Tipp: Falls passwortgeschützt, trage das Access-Passwort neben der Datei ein.`,
     );
   }
+
+  return [];
 }
 
 function decodeXmlEntities(raw: string): string {

@@ -151,29 +151,56 @@ export function createApp(): Express {
         return;
       }
       const fileName = Buffer.from(file.originalname, 'latin1').toString('utf8');
-      const reader = new MDBReader(file.buffer);
+      const rawPw = typeof req.body?.password === 'string' ? req.body.password : undefined;
+      const reader = new MDBReader(file.buffer, rawPw ? { password: rawPw } : undefined);
       const rawSheets: Array<{ name: string; rows: string[][] }> = [];
 
       for (const tableName of reader.getTableNames()) {
         if (tableName.startsWith('MSys') || tableName.startsWith('~')) continue;
-        const table = reader.getTable(tableName);
-        const colNames = table.getColumnNames();
-        const records = table.getData();
-        if (colNames.length === 0 || records.length === 0) continue;
+        try {
+          const table = reader.getTable(tableName);
+          const colNames = table.getColumnNames();
+          if (colNames.length === 0) continue;
 
-        const rows = [
-          colNames,
-          ...records.map((rec) =>
-            colNames.map((col) => {
-              const v = rec[col];
-              if (v === null || v === undefined) return '';
-              if (v instanceof Date) return Number.isNaN(v.getTime()) ? '' : v.toISOString().slice(0, 10);
-              if (Buffer.isBuffer(v) || v instanceof Uint8Array) return '';
-              return String(v).trim();
-            }),
-          ),
-        ];
-        rawSheets.push({ name: tableName, rows });
+          let activeCols = colNames;
+          let records: Array<Record<string, unknown>> = [];
+
+          try {
+            records = table.getData();
+          } catch {
+            activeCols = [];
+            for (const col of colNames) {
+              try {
+                table.getData({ columns: [col], rowLimit: 1 });
+                activeCols.push(col);
+              } catch {
+                // Nicht unterstützte Spalte auslassen
+              }
+            }
+            if (activeCols.length === 0) continue;
+            records = table.getData({ columns: activeCols });
+          }
+
+          if (records.length === 0) continue;
+
+          const rows = [
+            activeCols,
+            ...records.map((rec) =>
+              activeCols.map((col) => {
+                const v = rec[col];
+                if (v === null || v === undefined) return '';
+                if (v instanceof Date)
+                  return Number.isNaN(v.getTime()) ? '' : v.toISOString().slice(0, 10);
+                if (Buffer.isBuffer(v) || v instanceof Uint8Array) return '';
+                if (typeof v === 'boolean') return v ? 'Ja' : 'Nein';
+                return String(v).trim();
+              }),
+            ),
+          ];
+          rawSheets.push({ name: tableName, rows });
+        } catch {
+          // Fehlerhafte Einzeltabelle überspringen
+        }
       }
 
       res.json(inspectRawSheets(fileName, rawSheets, 'accdb'));

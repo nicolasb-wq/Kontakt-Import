@@ -5,9 +5,9 @@ contextBridge.exposeInMainWorld('kontaktDesktop', {
   platform: process.platform,
   loginMicrosoft: (params: { clientId: string; tenantId?: string; includeMailRead?: boolean }) =>
     ipcRenderer.invoke('auth:microsoft-login', params),
-  extractDocument: (params: { fileName: string; bytes: number[] }) =>
+  extractDocument: (params: { fileName: string; bytes: Uint8Array | number[] }) =>
     ipcRenderer.invoke('file:extract-document', params),
-  inspectAccdb: (params: { fileName: string; bytes: number[] }) =>
+  inspectAccdb: (params: { fileName: string; bytes: Uint8Array | number[]; password?: string }) =>
     ipcRenderer.invoke('file:inspect-accdb', params),
   localOutlookConnect: () => ipcRenderer.invoke('outlook:local-connect'),
   localOutlookListFolders: () => ipcRenderer.invoke('outlook:local-list-folders'),

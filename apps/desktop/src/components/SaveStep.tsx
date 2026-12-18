@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -11,9 +11,11 @@ import {
   Laptop,
   Loader2,
   Mail,
+  Play,
   Printer,
   RotateCcw,
   Sparkles,
+  Square,
   Tag,
 } from 'lucide-react';
 import type {
@@ -80,6 +82,7 @@ export function SaveStep({
   const [report, setReport] = useState<SyncReport | null>(null);
   const [lastEntry, setLastEntry] = useState<ImportHistoryEntry | null>(null);
   const [isUndoing, setIsUndoing] = useState(false);
+  const syncAbortRef = useRef<AbortController | null>(null);
 
   // Fallback Email & Export Options
   const [emailTo, setEmailTo] = useState('');
@@ -117,6 +120,9 @@ export function SaveStep({
 
   const handleSyncAll = async () => {
     if (!session) return;
+    const controller = new AbortController();
+    syncAbortRef.current = controller;
+
     setIsSyncing(true);
     setReport(null);
     setLastEntry(null);
@@ -138,6 +144,7 @@ export function SaveStep({
         folderId: selectedFolder,
         folderName,
         extraCategories,
+        signal: controller.signal,
         onProgress: setProgress,
       });
       setReport(resReport);
@@ -146,8 +153,13 @@ export function SaveStep({
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : String(err));
     } finally {
+      syncAbortRef.current = null;
       setIsSyncing(false);
     }
+  };
+
+  const handleStopSync = () => {
+    syncAbortRef.current?.abort();
   };
 
   const handleUndoLast = async () => {
@@ -319,14 +331,24 @@ export function SaveStep({
             {/* Progress Bar */}
             {isSyncing && progress && (
               <div className="space-y-2 rounded-xl bg-slate-50 p-4 dark:bg-slate-900/60">
-                <div className="flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
-                  <span className="flex items-center gap-2">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0078d4]" />
+                <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+                  <span className="flex items-center gap-2 truncate">
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#0078d4]" />
                     {t.saving} ({progress.currentName})
                   </span>
-                  <span>
-                    {progress.current} / {progress.total}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span>
+                      {progress.current} / {progress.total}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleStopSync}
+                      className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
+                    >
+                      <Square className="h-3 w-3 fill-current" />
+                      {t.stopSync}
+                    </button>
+                  </div>
                 </div>
                 <div className="h-2 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
                   <div
@@ -339,11 +361,29 @@ export function SaveStep({
 
             {/* Report + 1-Click Undo */}
             {report && (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/40">
+              <div
+                className={`rounded-xl border p-4 ${
+                  report.aborted
+                    ? 'border-amber-200 bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/40'
+                    : 'border-emerald-200 bg-emerald-50 dark:border-emerald-900/60 dark:bg-emerald-950/40'
+                }`}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900 dark:text-emerald-200">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                    {t.reportTitle}
+                  <div
+                    className={`flex items-center gap-2 text-sm font-semibold ${
+                      report.aborted
+                        ? 'text-amber-900 dark:text-amber-200'
+                        : 'text-emerald-900 dark:text-emerald-200'
+                    }`}
+                  >
+                    <CheckCircle2
+                      className={`h-4 w-4 ${
+                        report.aborted
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    />
+                    {report.aborted ? t.reportAbortedTitle : t.reportTitle}
                   </div>
                   {lastEntry && !lastEntry.undone && (
                     <button
@@ -411,14 +451,28 @@ export function SaveStep({
                 type="button"
                 disabled={isSyncing || selectedContacts.length === 0}
                 onClick={handleSyncAll}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#0078d4] px-6 py-3 text-sm font-semibold text-white shadow-sm hover:bg-[#106ebe] disabled:opacity-40 dark:bg-[#4cc2ff] dark:text-slate-950"
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-6 py-3 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {isSyncing ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <CloudUpload className="h-4 w-4" />
+                  <Play className="h-4 w-4 fill-current" />
                 )}
-                {t.saveAllButton} ({selectedContacts.length})
+                {t.startSync} ({selectedContacts.length})
+              </button>
+
+              <button
+                type="button"
+                disabled={!isSyncing}
+                onClick={handleStopSync}
+                className={`inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold transition-colors ${
+                  isSyncing
+                    ? 'bg-red-600 text-white shadow-sm hover:bg-red-700'
+                    : 'cursor-not-allowed border border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500'
+                }`}
+              >
+                <Square className="h-4 w-4 fill-current" />
+                {t.stopSync}
               </button>
 
               {report && (

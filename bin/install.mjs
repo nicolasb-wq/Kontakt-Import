@@ -275,10 +275,17 @@ async function main() {
 
   const opts = parseArgs(process.argv.slice(2));
   const installDir = opts.installDir || getDefaultInstallDir();
+  let pkgVersion = '1.1.0';
+  try {
+    const rawPkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'));
+    if (rawPkg?.version) pkgVersion = String(rawPkg.version);
+  } catch {
+    // Version fallback
+  }
 
   console.log('');
   console.log('====================================================');
-  console.log('  Kontakt-Import — Universelle Installation');
+  console.log(`  Kontakt-Import v${pkgVersion} — Universelle Installation`);
   console.log('====================================================');
   console.log(`Zielordner: ${installDir}`);
   console.log('');
