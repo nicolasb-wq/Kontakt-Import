@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   Folder,
   FolderPlus,
+  Laptop,
   Loader2,
   Mail,
   Printer,
@@ -39,7 +40,8 @@ interface SaveStepProps {
   language: Language;
   session: MicrosoftSession | null;
   folders: OutlookFolder[];
-  onLoginMicrosoft: () => Promise<void>;
+  onOpenConnectModal: () => void;
+  onLoginLocalOutlook: () => Promise<void>;
   onLoginDemo: () => Promise<void>;
   onCreateFolder: (name: string) => Promise<OutlookFolder>;
   onSyncCompleted: (entry: ImportHistoryEntry) => void;
@@ -54,7 +56,8 @@ export function SaveStep({
   language,
   session,
   folders,
-  onLoginMicrosoft,
+  onOpenConnectModal,
+  onLoginLocalOutlook,
   onLoginDemo,
   onCreateFolder,
   onSyncCompleted,
@@ -87,10 +90,10 @@ export function SaveStep({
     'fullname',
   );
 
-  const handleMicrosoftLogin = async () => {
+  const handleLocalOutlookLogin = async () => {
     setAuthError(null);
     try {
-      await onLoginMicrosoft();
+      await onLoginLocalOutlook();
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : String(err));
     }
@@ -225,11 +228,19 @@ export function SaveStep({
           <div className="mt-5 flex flex-wrap gap-3">
             <button
               type="button"
-              onClick={handleMicrosoftLogin}
+              onClick={onOpenConnectModal}
               className="inline-flex items-center gap-2 rounded-xl bg-[#0078d4] px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#106ebe] dark:bg-[#4cc2ff] dark:text-slate-950"
             >
               <CloudUpload className="h-4 w-4" />
-              {t.loginMicrosoft}
+              {t.openConnectModal}
+            </button>
+            <button
+              type="button"
+              onClick={handleLocalOutlookLogin}
+              className="inline-flex items-center gap-2 rounded-xl border border-emerald-600/40 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-900/60"
+            >
+              <Laptop className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              {t.loginLocalOutlook}
             </button>
             <button
               type="button"

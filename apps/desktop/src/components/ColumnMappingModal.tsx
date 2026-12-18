@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   BookmarkPlus,
   CheckCircle2,
+  Database,
   FileSpreadsheet,
   Sparkles,
   Trash2,
@@ -151,7 +152,11 @@ export function ColumnMappingModal({
         <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0078d4]/10 text-[#0078d4] dark:bg-[#4cc2ff]/15 dark:text-[#4cc2ff]">
-              <FileSpreadsheet className="h-5 w-5" />
+              {inspection.fileKind === 'accdb' ? (
+                <Database className="h-5 w-5" />
+              ) : (
+                <FileSpreadsheet className="h-5 w-5" />
+              )}
             </div>
             <div>
               <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -180,10 +185,10 @@ export function ColumnMappingModal({
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-4">
-              {inspection.sheets.length > 1 && (
+              {(inspection.sheets.length > 1 || inspection.fileKind === 'accdb') && (
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
-                    {t.sheetLabel}
+                    {inspection.fileKind === 'accdb' ? t.accessTableLabel : t.sheetLabel}
                   </span>
                   <div className="flex flex-wrap gap-1">
                     {inspection.sheets.map((s, idx) => (

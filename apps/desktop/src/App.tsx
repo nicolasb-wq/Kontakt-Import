@@ -13,6 +13,7 @@ import {
 import { ColumnMappingModal } from './components/ColumnMappingModal';
 import { Header, type WizardStep } from './components/Header';
 import { HistoryModal } from './components/HistoryModal';
+import { OutlookConnectModal } from './components/OutlookConnectModal';
 import { ReviewStep } from './components/ReviewStep';
 import { SaveStep } from './components/SaveStep';
 import { UploadStep } from './components/UploadStep';
@@ -23,6 +24,7 @@ import {
   processUploadedFiles,
 } from './services/fileProcessor';
 import {
+  connectLocalWindowsOutlook,
   createDemoSession,
   createOutlookFolder,
   fetchExistingOutlookContacts,
@@ -56,9 +58,10 @@ export function App() {
   const [outlookContacts, setOutlookContacts] = useState<OutlookExistingContact[]>([]);
   const [isCheckingOutlook, setIsCheckingOutlook] = useState(false);
 
-  // Persistent History & Updates
+  // Persistent History, Connect Modal & Updates
   const [history, setHistory] = useState<ImportHistoryEntry[]>([]);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [showConnectModal, setShowConnectModal] = useState(false);
   const [updateState, setUpdateState] = useState<{ status: string; version?: string } | null>(null);
 
   useEffect(() => {
@@ -188,9 +191,14 @@ export function App() {
     }
   };
 
-  const handleLoginMicrosoft = async () => {
-    const liveSession = await loginWithMicrosoft();
+  const handleLoginMicrosoft = async (clientId?: string, tenantId?: string) => {
+    const liveSession = await loginWithMicrosoft(clientId, tenantId);
     await activateSession(liveSession);
+  };
+
+  const handleLoginLocalOutlook = async () => {
+    const localSession = await connectLocalWindowsOutlook();
+    await activateSession(localSession);
   };
 
   const handleLoginDemo = async () => activateSession(createDemoSession());
@@ -354,6 +362,7 @@ export function App() {
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
         session={session}
+        onOpenConnectModal={() => setShowConnectModal(true)}
         onDisconnect={() => {
           setSession(null);
           setOutlookContacts([]);
@@ -413,7 +422,8 @@ export function App() {
             language={language}
             session={session}
             folders={folders}
-            onLoginMicrosoft={handleLoginMicrosoft}
+            onOpenConnectModal={() => setShowConnectModal(true)}
+            onLoginLocalOutlook={handleLoginLocalOutlook}
             onLoginDemo={async () => {
               await handleLoginDemo();
             }}
@@ -444,6 +454,18 @@ export function App() {
           onEnsureDemoSession={handleLoginDemo}
           onMarkUndone={handleMarkUndone}
           onClose={() => setShowHistoryModal(false)}
+        />
+      )}
+
+      {showConnectModal && (
+        <OutlookConnectModal
+          language={language}
+          onLoginMicrosoft={handleLoginMicrosoft}
+          onLoginLocalOutlook={handleLoginLocalOutlook}
+          onLoginDemo={async () => {
+            await handleLoginDemo();
+          }}
+          onClose={() => setShowConnectModal(false)}
         />
       )}
     </div>

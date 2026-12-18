@@ -188,7 +188,6 @@ export function UploadStep({
           type="file"
           multiple
           onChange={handleFileInput}
-          accept=".csv,.tsv,.xlsx,.xls,.xlsm,.xlsb,.vcf,.vcard,.ldif,.json,.pdf,.docx,.txt,.jpg,.jpeg,.png,.webp"
           className="hidden"
         />
         <input

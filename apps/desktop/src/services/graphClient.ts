@@ -25,13 +25,51 @@ import {
 import { BACKEND_URL } from './fileProcessor';
 
 export interface MicrosoftSession {
-  mode: 'live' | 'demo';
+  mode: 'live' | 'local-outlook' | 'demo';
   accessToken?: string;
   userName: string;
   userEmail: string;
 }
 
+export interface SavedMicrosoftConfig {
+  clientId: string;
+  tenantId: string;
+}
+
+const MS_CONFIG_KEY = 'kontakt_import_microsoft_config_v1';
 const GRAPH_BASE = 'https://graph.microsoft.com/v1.0';
+
+export function getSavedMicrosoftConfig(): SavedMicrosoftConfig {
+  const envClient = import.meta.env.VITE_MICROSOFT_CLIENT_ID?.trim() || '';
+  const envTenant = import.meta.env.VITE_MICROSOFT_TENANT_ID?.trim() || 'common';
+  try {
+    const raw = localStorage.getItem(MS_CONFIG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SavedMicrosoftConfig>;
+      return {
+        clientId: (parsed.clientId ?? '').trim() || envClient,
+        tenantId: (parsed.tenantId ?? '').trim() || envTenant || 'common',
+      };
+    }
+  } catch {
+    // localStorage optional
+  }
+  return { clientId: envClient, tenantId: envTenant };
+}
+
+export function saveMicrosoftConfig(config: SavedMicrosoftConfig): void {
+  try {
+    localStorage.setItem(
+      MS_CONFIG_KEY,
+      JSON.stringify({
+        clientId: config.clientId.trim(),
+        tenantId: config.tenantId.trim() || 'common',
+      }),
+    );
+  } catch {
+    // localStorage optional
+  }
+}
 
 async function graphFetch<T>(accessToken: string, path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${GRAPH_BASE}${path}`, {
@@ -52,13 +90,17 @@ async function graphFetch<T>(accessToken: string, path: string, init?: RequestIn
   return (await res.json()) as T;
 }
 
-export async function loginWithMicrosoft(): Promise<MicrosoftSession> {
-  const clientId = import.meta.env.VITE_MICROSOFT_CLIENT_ID?.trim();
-  const tenantId = import.meta.env.VITE_MICROSOFT_TENANT_ID?.trim() || 'common';
+export async function loginWithMicrosoft(
+  overrideClientId?: string,
+  overrideTenantId?: string,
+): Promise<MicrosoftSession> {
+  const saved = getSavedMicrosoftConfig();
+  const clientId = overrideClientId?.trim() || saved.clientId;
+  const tenantId = overrideTenantId?.trim() || saved.tenantId || 'common';
 
   if (!clientId) {
     throw new Error(
-      'VITE_MICROSOFT_CLIENT_ID ist noch nicht gesetzt. Bitte trage deine Azure App Registration Client ID in der .env ein – oder nutze den Demo-Modus zum sofortigen Testen.',
+      'Keine Microsoft Client-ID hinterlegt. Bitte trage deine Azure App Client-ID im Anmelde-Dialog ein oder verbinde direkt dein lokales Windows Outlook.',
     );
   }
 
@@ -67,6 +109,8 @@ export async function loginWithMicrosoft(): Promise<MicrosoftSession> {
       'Der native Microsoft-OAuth-Login läuft in der Desktop-App (Electron). Im Browser-Preview nutze bitte den Demo-Modus.',
     );
   }
+
+  saveMicrosoftConfig({ clientId, tenantId });
 
   const { accessToken } = await window.kontaktDesktop.loginMicrosoft({
     clientId,
@@ -86,6 +130,20 @@ export async function loginWithMicrosoft(): Promise<MicrosoftSession> {
   };
 }
 
+export async function connectLocalWindowsOutlook(): Promise<MicrosoftSession> {
+  if (!window.kontaktDesktop?.localOutlookConnect) {
+    throw new Error(
+      'Die lokale Outlook-Direktverbindung funktioniert nur in der Windows Desktop-App.',
+    );
+  }
+  const info = await window.kontaktDesktop.localOutlookConnect();
+  return {
+    mode: 'local-outlook',
+    userName: info.userName || 'Lokales Outlook',
+    userEmail: info.userEmail || 'Windows Outlook Desktop',
+  };
+}
+
 export function createDemoSession(): MicrosoftSession {
   return {
     mode: 'demo',
@@ -95,6 +153,13 @@ export function createDemoSession(): MicrosoftSession {
 }
 
 export async function fetchOutlookFolders(session: MicrosoftSession): Promise<OutlookFolder[]> {
+  if (session.mode === 'local-outlook') {
+    if (!window.kontaktDesktop?.localOutlookListFolders) {
+      throw new Error('Lokale Outlook-Brücke nicht verfügbar.');
+    }
+    return await window.kontaktDesktop.localOutlookListFolders();
+  }
+
   if (session.mode === 'demo' || !session.accessToken) {
     return [
       { id: 'default', displayName: 'Kontakte (Standardordner)', isDefault: true },
@@ -121,6 +186,13 @@ export async function createOutlookFolder(
   const cleanName = displayName.trim();
   if (!cleanName) throw new Error('Ordnername darf nicht leer sein.');
 
+  if (session.mode === 'local-outlook') {
+    if (!window.kontaktDesktop?.localOutlookCreateFolder) {
+      throw new Error('Lokale Outlook-Brücke nicht verfügbar.');
+    }
+    return await window.kontaktDesktop.localOutlookCreateFolder(cleanName);
+  }
+
   if (session.mode === 'demo' || !session.accessToken) {
     return {
       id: `demo-folder-${Date.now()}`,
@@ -142,6 +214,13 @@ export async function createOutlookFolder(
 export async function fetchExistingOutlookContacts(
   session: MicrosoftSession,
 ): Promise<OutlookExistingContact[]> {
+  if (session.mode === 'local-outlook') {
+    if (!window.kontaktDesktop?.localOutlookListContacts) {
+      return [];
+    }
+    return await window.kontaktDesktop.localOutlookListContacts();
+  }
+
   if (session.mode === 'demo' || !session.accessToken) {
     return [
       {
@@ -191,6 +270,11 @@ export async function scanOutlookMailboxSignatures(
   limit = 20,
   defaultCountryCode?: string,
 ): Promise<Contact[]> {
+  if (session.mode === 'local-outlook') {
+    throw new Error(
+      'Der Postfach-Signatur-Scan benötigt die Anmeldung über das Microsoft-Konto (Graph API).',
+    );
+  }
   if (session.mode === 'demo' || !session.accessToken) {
     await new Promise((r) => setTimeout(r, 450));
     return [
@@ -320,75 +404,162 @@ export async function syncContactsToOutlook(params: {
   const createdOutlookIds: string[] = [];
   const updatedSnapshots: SyncUndoRecord[] = [];
 
-  for (let i = 0; i < selected.length; i++) {
-    const contact = selected[i];
-    onProgress?.({
-      current: i + 1,
-      total: selected.length,
-      currentName: contact.displayName,
-    });
-
-    if (contact.duplicate && contact.duplicateAction === 'skip') {
-      report.skipped++;
-      continue;
+  if (session.mode === 'local-outlook') {
+    if (!window.kontaktDesktop?.localOutlookSync) {
+      throw new Error('Lokale Outlook-Synchronisierung nicht verfügbar.');
     }
 
-    const existingOutlook =
-      contact.duplicate?.source === 'outlook'
-        ? outlookById.get(contact.duplicate.matchedId)
-        : undefined;
+    const queue: Array<{
+      contact: Contact;
+      action: 'create' | 'update';
+      targetEntryId?: string;
+      payload: Record<string, unknown>;
+      previousPayload?: Record<string, unknown>;
+    }> = [];
 
-    if (session.mode === 'demo' || !session.accessToken) {
-      await new Promise((r) => setTimeout(r, 140));
+    for (let i = 0; i < selected.length; i++) {
+      const contact = selected[i];
+      if (contact.duplicate && contact.duplicateAction === 'skip') {
+        report.skipped++;
+        continue;
+      }
+      const existingOutlook =
+        contact.duplicate?.source === 'outlook'
+          ? outlookById.get(contact.duplicate.matchedId)
+          : undefined;
+
       if (existingOutlook && contact.duplicateAction === 'update') {
         const merged = mergeContactWithOutlook(contact, existingOutlook, extraCategories);
-        updatedSnapshots.push({
-          outlookId: existingOutlook.id,
-          displayName: contact.displayName,
+        queue.push({
+          contact,
+          action: 'update',
+          targetEntryId: existingOutlook.id,
+          payload: merged.mergedPayload,
           previousPayload: merged.previousPayload,
         });
-        report.updated++;
       } else {
-        createdOutlookIds.push(`demo-created-${contact.id}`);
-        report.created++;
+        queue.push({
+          contact,
+          action: 'create',
+          payload: toGraphContactPayload(contact, extraCategories),
+        });
       }
-      continue;
     }
 
-    try {
-      if (existingOutlook && contact.duplicateAction === 'update') {
-        const merged = mergeContactWithOutlook(contact, existingOutlook, extraCategories);
-        await graphFetch(session.accessToken, `/me/contacts/${existingOutlook.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify(merged.mergedPayload),
-        });
-        updatedSnapshots.push({
-          outlookId: existingOutlook.id,
-          displayName: contact.displayName,
-          previousPayload: merged.previousPayload,
-        });
-        report.updated++;
-      } else {
-        const payload = toGraphContactPayload(contact, extraCategories);
-        const endpoint =
-          folderId && folderId !== 'default'
-            ? `/me/contactFolders/${folderId}/contacts`
-            : '/me/contacts';
-        const created = await graphFetch<{ id?: string }>(session.accessToken, endpoint, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-        if (created.id) {
-          createdOutlookIds.push(created.id);
-        }
-        report.created++;
-      }
-    } catch (err) {
-      report.errors.push({
-        contactId: contact.id,
-        displayName: contact.displayName,
-        message: err instanceof Error ? err.message : String(err),
+    const CHUNK = 25;
+    for (let offset = 0; offset < queue.length; offset += CHUNK) {
+      const slice = queue.slice(offset, offset + CHUNK);
+      const lastInSlice = slice[slice.length - 1];
+      onProgress?.({
+        current: Math.min(selected.length, offset + slice.length + report.skipped),
+        total: selected.length,
+        currentName: lastInSlice.contact.displayName,
       });
+
+      const results = await window.kontaktDesktop.localOutlookSync({
+        folderId,
+        items: slice.map((q) => ({
+          action: q.action,
+          targetEntryId: q.targetEntryId,
+          payload: q.payload,
+        })),
+      });
+
+      for (const r of results) {
+        const q = slice[r.index];
+        if (!q) continue;
+        if (r.ok) {
+          if (q.action === 'update' && q.targetEntryId && q.previousPayload) {
+            updatedSnapshots.push({
+              outlookId: q.targetEntryId,
+              displayName: q.contact.displayName,
+              previousPayload: q.previousPayload,
+            });
+            report.updated++;
+          } else {
+            if (r.entryId) createdOutlookIds.push(r.entryId);
+            report.created++;
+          }
+        } else {
+          report.errors.push({
+            contactId: q.contact.id,
+            displayName: q.contact.displayName,
+            message: r.error || 'Fehler beim Speichern in lokalem Outlook.',
+          });
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < selected.length; i++) {
+      const contact = selected[i];
+      onProgress?.({
+        current: i + 1,
+        total: selected.length,
+        currentName: contact.displayName,
+      });
+
+      if (contact.duplicate && contact.duplicateAction === 'skip') {
+        report.skipped++;
+        continue;
+      }
+
+      const existingOutlook =
+        contact.duplicate?.source === 'outlook'
+          ? outlookById.get(contact.duplicate.matchedId)
+          : undefined;
+
+      if (session.mode === 'demo' || !session.accessToken) {
+        await new Promise((r) => setTimeout(r, 140));
+        if (existingOutlook && contact.duplicateAction === 'update') {
+          const merged = mergeContactWithOutlook(contact, existingOutlook, extraCategories);
+          updatedSnapshots.push({
+            outlookId: existingOutlook.id,
+            displayName: contact.displayName,
+            previousPayload: merged.previousPayload,
+          });
+          report.updated++;
+        } else {
+          createdOutlookIds.push(`demo-created-${contact.id}`);
+          report.created++;
+        }
+        continue;
+      }
+
+      try {
+        if (existingOutlook && contact.duplicateAction === 'update') {
+          const merged = mergeContactWithOutlook(contact, existingOutlook, extraCategories);
+          await graphFetch(session.accessToken, `/me/contacts/${existingOutlook.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify(merged.mergedPayload),
+          });
+          updatedSnapshots.push({
+            outlookId: existingOutlook.id,
+            displayName: contact.displayName,
+            previousPayload: merged.previousPayload,
+          });
+          report.updated++;
+        } else {
+          const payload = toGraphContactPayload(contact, extraCategories);
+          const endpoint =
+            folderId && folderId !== 'default'
+              ? `/me/contactFolders/${folderId}/contacts`
+              : '/me/contacts';
+          const created = await graphFetch<{ id?: string }>(session.accessToken, endpoint, {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          if (created.id) {
+            createdOutlookIds.push(created.id);
+          }
+          report.created++;
+        }
+      } catch (err) {
+        report.errors.push({
+          contactId: contact.id,
+          displayName: contact.displayName,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   }
 
@@ -415,6 +586,19 @@ export async function undoOutlookSync(
   let deleted = 0;
   let restored = 0;
   const errors: string[] = [];
+
+  if (session.mode === 'local-outlook') {
+    if (!window.kontaktDesktop?.localOutlookUndo) {
+      return { deleted: 0, restored: 0, errors: ['Lokales Outlook Undo nicht verfügbar.'] };
+    }
+    return await window.kontaktDesktop.localOutlookUndo({
+      deleteIds: entry.createdOutlookIds,
+      restoreItems: entry.updatedSnapshots.map((s) => ({
+        entryId: s.outlookId,
+        payload: s.previousPayload,
+      })),
+    });
+  }
 
   if (session.mode === 'demo' || !session.accessToken) {
     await new Promise((r) => setTimeout(r, 350));

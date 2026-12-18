@@ -1,4 +1,8 @@
-import type { ImportHistoryEntry } from '@kontakt-import/shared';
+import type {
+  ImportHistoryEntry,
+  OutlookExistingContact,
+  OutlookFolder,
+} from '@kontakt-import/shared';
 
 export interface DesktopBridge {
   isElectron: boolean;
@@ -11,7 +15,27 @@ export interface DesktopBridge {
   extractDocument: (params: {
     fileName: string;
     bytes: number[];
-  }) => Promise<{ text: string }>;
+  }) => Promise<{ text: string; format?: string }>;
+  inspectAccdb: (params: {
+    fileName: string;
+    bytes: number[];
+  }) => Promise<{ sheets: Array<{ name: string; rows: string[][] }> }>;
+  localOutlookConnect: () => Promise<{ userName: string; userEmail: string }>;
+  localOutlookListFolders: () => Promise<OutlookFolder[]>;
+  localOutlookCreateFolder: (displayName: string) => Promise<OutlookFolder>;
+  localOutlookListContacts: () => Promise<OutlookExistingContact[]>;
+  localOutlookSync: (params: {
+    folderId: string;
+    items: Array<{
+      action: 'create' | 'update';
+      targetEntryId?: string;
+      payload: Record<string, unknown>;
+    }>;
+  }) => Promise<Array<{ index: number; ok: boolean; entryId?: string; error?: string }>>;
+  localOutlookUndo: (params: {
+    deleteIds: string[];
+    restoreItems: Array<{ entryId: string; payload: Record<string, unknown> }>;
+  }) => Promise<{ deleted: number; restored: number; errors: string[] }>;
   pickFolderFiles: () => Promise<
     Array<{ name: string; bytes: number[]; mimeType: string }>
   >;

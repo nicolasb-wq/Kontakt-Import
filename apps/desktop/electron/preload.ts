@@ -7,6 +7,25 @@ contextBridge.exposeInMainWorld('kontaktDesktop', {
     ipcRenderer.invoke('auth:microsoft-login', params),
   extractDocument: (params: { fileName: string; bytes: number[] }) =>
     ipcRenderer.invoke('file:extract-document', params),
+  inspectAccdb: (params: { fileName: string; bytes: number[] }) =>
+    ipcRenderer.invoke('file:inspect-accdb', params),
+  localOutlookConnect: () => ipcRenderer.invoke('outlook:local-connect'),
+  localOutlookListFolders: () => ipcRenderer.invoke('outlook:local-list-folders'),
+  localOutlookCreateFolder: (displayName: string) =>
+    ipcRenderer.invoke('outlook:local-create-folder', { displayName }),
+  localOutlookListContacts: () => ipcRenderer.invoke('outlook:local-list-contacts'),
+  localOutlookSync: (params: {
+    folderId: string;
+    items: Array<{
+      action: 'create' | 'update';
+      targetEntryId?: string;
+      payload: Record<string, unknown>;
+    }>;
+  }) => ipcRenderer.invoke('outlook:local-sync', params),
+  localOutlookUndo: (params: {
+    deleteIds: string[];
+    restoreItems: Array<{ entryId: string; payload: Record<string, unknown> }>;
+  }) => ipcRenderer.invoke('outlook:local-undo', params),
   pickFolderFiles: () => ipcRenderer.invoke('file:pick-folder'),
   saveTextFile: (params: {
     defaultName: string;

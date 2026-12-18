@@ -13,6 +13,7 @@ import {
   decodeTextBuffer,
   detectDuplicates,
   groupContactsByCompany,
+  inspectRawSheets,
   inspectTabularBuffer,
   isJunkContact,
   mergeContactWithOutlook,
@@ -20,12 +21,15 @@ import {
   normalizeContact,
   normalizePhone,
   parseCsvText,
+  parseEmlText,
   parseLdifText,
   parseMeCardText,
   parseUnstructuredTextHeuristic,
   parseVCardText,
+  parseXmlContacts,
   repairMojibake,
   splitFullName,
+  stripRtfToText,
   suggestColumnMapping,
   toGraphContactPayload,
 } from './index.js';
@@ -200,6 +204,77 @@ describe('parsers (CSV, Google, vCard, MECARD QR, LDIF)', () => {
     expect(contacts).toHaveLength(1);
     expect(contacts[0].firstName).toBe('Julia');
     expect(contacts[0].company).toBe('Musterwerk GmbH');
+  });
+
+  it('inspects raw sheets like ACCDB tables and parses RTF, XML, EML, and compact lists', () => {
+    const accdbInspection = inspectRawSheets(
+      'kunden.accdb',
+      [
+        {
+          name: 'Kundenliste',
+          rows: [
+            ['Kontaktperson', 'Firmenname', 'Mailadresse', 'Handynummer', 'Anschrift'],
+            ['Lukas Meyer', 'Meyer Technik GmbH', 'lukas@meyer-technik.de', '0171 554433', 'Hauptstr. 12'],
+          ],
+        },
+      ],
+      'accdb',
+    );
+    expect(accdbInspection.fileKind).toBe('accdb');
+    expect(accdbInspection.sheets[0].suggestedMapping[0]).toBe('fullName');
+    expect(accdbInspection.sheets[0].suggestedMapping[1]).toBe('company');
+    expect(accdbInspection.sheets[0].suggestedMapping[2]).toBe('email');
+
+    const rtf =
+      "{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}}Hans M\\'fcller\\par Gro\\'dfe Stra\\'dfe 4\\par +49 40 778899\\par hans@mueller.de}";
+    const rtfPlain = stripRtfToText(rtf);
+    expect(rtfPlain).toContain('Müller');
+    expect(rtfPlain).toContain('Große');
+    const rtfContacts = parseUnstructuredTextHeuristic(rtfPlain, 'brief.rtf');
+    expect(rtfContacts).toHaveLength(1);
+    expect(rtfContacts[0].lastName).toBe('Müller');
+
+    const xml = `
+      <contacts>
+        <contact>
+          <Vorname>Clara</Vorname>
+          <Nachname>Sommer</Nachname>
+          <Firma>Sommer Consulting AG</Firma>
+          <Email>clara@sommer.de</Email>
+          <Telefon>+49 30 998877</Telefon>
+        </contact>
+      </contacts>
+    `;
+    const xmlContacts = parseXmlContacts(xml, 'export.xml');
+    expect(xmlContacts).toHaveLength(1);
+    expect(xmlContacts[0].company).toBe('Sommer Consulting AG');
+
+    const eml = [
+      'From: =?UTF-8?Q?Stefan_K=C3=B6nig?= <stefan@koenig.de>',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'Viele Grüße,',
+      'Stefan König',
+      'König Bau GmbH',
+      'Tel: +49 221 665544',
+      'stefan@koenig.de',
+    ].join('\r\n');
+    const emlContacts = parseEmlText(eml, 'anfrage.eml');
+    expect(emlContacts).toHaveLength(1);
+    expect(emlContacts[0].emails[0].address).toBe('stefan@koenig.de');
+
+    const compactList = [
+      'Anna Berger - anna@alpha.de - +49 170 1112233',
+      'Bernd Schulz - bernd@beta.de - +49 171 3344556',
+      'Carla Hoffmann - carla@gamma.de - +49 172 6677889',
+    ].join('\n');
+    const listContacts = parseUnstructuredTextHeuristic(compactList, 'liste.txt');
+    expect(listContacts).toHaveLength(3);
+    expect(listContacts.map((c) => c.emails[0]?.address)).toEqual([
+      'anna@alpha.de',
+      'bernd@beta.de',
+      'carla@gamma.de',
+    ]);
   });
 });
 

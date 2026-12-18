@@ -176,7 +176,7 @@ export interface SheetPreview {
 
 export interface TabularInspection {
   fileName: string;
-  fileKind: 'csv' | 'excel';
+  fileKind: 'csv' | 'excel' | 'accdb';
   detectedEncoding: string;
   encodingRepaired: boolean;
   sheets: SheetPreview[];
@@ -201,7 +201,7 @@ export interface ImportHistoryEntry {
   timestamp: string;
   sourceFiles: string[];
   folderName: string;
-  mode: 'live' | 'demo';
+  mode: 'live' | 'local-outlook' | 'demo';
   report: SyncReport;
   createdOutlookIds: string[];
   updatedSnapshots: SyncUndoRecord[];

@@ -4,6 +4,7 @@ import {
   DownloadCloud,
   Globe,
   History,
+  LogIn,
   LogOut,
   Moon,
   Sun,
@@ -22,6 +23,7 @@ interface HeaderProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
   session: MicrosoftSession | null;
+  onOpenConnectModal: () => void;
   onDisconnect: () => void;
   historyCount: number;
   onOpenHistory: () => void;
@@ -38,6 +40,7 @@ export function Header({
   darkMode,
   onToggleDarkMode,
   session,
+  onOpenConnectModal,
   onDisconnect,
   historyCount,
   onOpenHistory,
@@ -126,8 +129,12 @@ export function Header({
           {session ? (
             <div className="hidden items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs text-emerald-800 sm:flex dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300">
               <span className="h-2 w-2 rounded-full bg-emerald-500" />
-              <span className="max-w-[140px] truncate font-medium">
-                {session.mode === 'demo' ? t.header.demoMode : session.userEmail}
+              <span className="max-w-[160px] truncate font-medium">
+                {session.mode === 'demo'
+                  ? t.header.demoMode
+                  : session.mode === 'local-outlook'
+                    ? session.userEmail || t.header.localOutlookMode
+                    : session.userEmail}
               </span>
               <button
                 type="button"
@@ -138,7 +145,16 @@ export function Header({
                 <LogOut className="h-3.5 w-3.5" />
               </button>
             </div>
-          ) : null}
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenConnectModal}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0078d4] px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#106ebe] dark:bg-[#4cc2ff] dark:text-slate-950 dark:hover:bg-[#70d0ff]"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              <span>{t.header.loginButton}</span>
+            </button>
+          )}
 
           <button
             type="button"

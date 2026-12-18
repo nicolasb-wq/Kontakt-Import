@@ -17,16 +17,16 @@ export const HEADER_ALIAS_MAP: Record<Exclude<MappableField, 'ignore'>, string[]
   firstName: ['vorname', 'first name', 'firstname', 'given name', 'givenname', 'vname'],
   middleName: ['zweitname', 'middle name', 'middlename', 'weiterer vorname', 'additional name'],
   lastName: ['nachname', 'familienname', 'last name', 'lastname', 'surname', 'family name', 'nname'],
-  fullName: ['name', 'vollständiger name', 'full name', 'fullname', 'anzeigename', 'display name', 'kontakt', 'file as'],
-  company: ['firma', 'unternehmen', 'organisation', 'company', 'organization', 'org', 'betrieb', 'organization 1 name', 'organization name', 'account name'],
+  fullName: ['name', 'vollständiger name', 'full name', 'fullname', 'anzeigename', 'display name', 'kontakt', 'kontaktperson', 'file as'],
+  company: ['firma', 'firmenname', 'kundenname', 'unternehmen', 'organisation', 'company', 'organization', 'org', 'betrieb', 'organization 1 name', 'organization name', 'account name'],
   department: ['abteilung', 'department', 'bereich', 'organization 1 department', 'organization department'],
   jobTitle: ['position', 'beruf', 'funktion', 'rolle', 'job title', 'jobtitle', 'role', 'organization 1 title', 'organization title'],
-  email: ['e-mail', 'e mail', 'email', 'e-mail-adresse', 'e mail adresse', 'mail', 'email address', 'e-mail 1', 'e mail 1', 'email 1', 'e mail 1 value', 'email 1 value', 'primary email'],
+  email: ['e-mail', 'e mail', 'email', 'e-mail-adresse', 'e mail adresse', 'e-mail-adresse 1', 'e mail adresse 1', 'mailadresse', 'mail', 'email address', 'e-mail 1', 'e mail 1', 'email 1', 'e mail 1 value', 'email 1 value', 'primary email'],
   email2: ['e-mail 2', 'e mail 2', 'email 2', 'e mail 2 value', 'email 2 value', 'weitere e-mail', 'weitere e mail', 'secondary email', 'private email'],
-  mobile: ['mobil', 'handy', 'mobiltelefon', 'mobile', 'mobile phone', 'cell', 'cell phone', 'smartphone', 'phone 1 value', 'mobile number'],
-  businessPhone: ['telefon', 'telefon geschäftlich', 'geschäftlich', 'phone', 'business phone', 'work phone', 'tel', 'festnetz', 'büro', 'phone 2 value', 'direct phone'],
-  homePhone: ['telefon privat', 'privat', 'home phone', 'private phone'],
-  street: ['straße', 'strasse', 'adresse', 'street', 'address', 'geschäftsadresse straße', 'business street', 'home street', 'address 1 street', 'address 1 formatted', 'street address'],
+  mobile: ['mobil', 'mobilnummer', 'handy', 'handynummer', 'mobiltelefon', 'mobile', 'mobile phone', 'cell', 'cell phone', 'smartphone', 'phone 1 value', 'mobile number'],
+  businessPhone: ['telefon', 'telefon geschäftlich', 'geschäftstelefon', 'geschäftlich', 'phone', 'business phone', 'work phone', 'tel', 'festnetz', 'büro', 'phone 2 value', 'direct phone', 'fax', 'telefax'],
+  homePhone: ['telefon privat', 'privattelefon', 'privat', 'home phone', 'private phone'],
+  street: ['straße', 'strasse', 'anschrift', 'hausnummer', 'adresse', 'street', 'address', 'geschäftsadresse straße', 'business street', 'home street', 'address 1 street', 'address 1 formatted', 'street address'],
   postalCode: ['plz', 'postleitzahl', 'postal code', 'zip', 'zipcode', 'zip code', 'business postal code', 'home postal code', 'address 1 postal code'],
   city: ['stadt', 'ort', 'wohnort', 'city', 'town', 'business city', 'home city', 'address 1 city'],
   state: ['bundesland', 'region', 'state', 'province', 'business state', 'address 1 region'],
@@ -260,6 +260,39 @@ export function inspectTabularBuffer(
     fileName,
     fileKind: 'excel',
     detectedEncoding: 'xlsx',
+    encodingRepaired: false,
+    sheets,
+  };
+}
+
+export function inspectRawSheets(
+  fileName: string,
+  rawSheets: Array<{ name: string; rows: string[][] }>,
+  fileKind: 'csv' | 'excel' | 'accdb' = 'accdb',
+): TabularInspection {
+  const sheets: SheetPreview[] = [];
+
+  for (const raw of rawSheets) {
+    const rows = raw.rows
+      .map((r) => r.map((c) => (c == null ? '' : String(c).trim())))
+      .filter((r) => r.some((cell) => cell !== ''));
+    if (rows.length === 0) continue;
+
+    const headers = rows[0] ?? [];
+    const dataRows = rows.slice(1);
+    sheets.push({
+      sheetName: raw.name,
+      headers,
+      rows,
+      rowCount: Math.max(0, dataRows.length),
+      suggestedMapping: suggestColumnMapping(headers, dataRows, true),
+    });
+  }
+
+  return {
+    fileName,
+    fileKind,
+    detectedEncoding: fileKind === 'accdb' ? 'access-db' : 'utf-8',
     encodingRepaired: false,
     sheets,
   };

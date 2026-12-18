@@ -1,10 +1,19 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { autoUpdater } from 'electron-updater';
-import mammoth from 'mammoth';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
+import { extractUniversalDocument, inspectAccessDatabase } from './documentExtractor';
+import {
+  connectLocalOutlook,
+  createLocalOutlookFolder,
+  listLocalOutlookContacts,
+  listLocalOutlookFolders,
+  syncLocalOutlookContacts,
+  undoLocalOutlookSync,
+  type LocalSyncRequestItem,
+} from './localOutlook';
 
 const OAUTH_PORT = 45892;
 const REDIRECT_URI = `http://localhost:${OAUTH_PORT}/callback`;
@@ -14,14 +23,25 @@ const SUPPORTED_FOLDER_EXTS = new Set([
   '.xls',
   '.xlsm',
   '.xlsb',
+  '.ods',
+  '.accdb',
+  '.mdb',
   '.csv',
   '.tsv',
   '.vcf',
   '.vcard',
   '.ldif',
   '.json',
+  '.xml',
   '.pdf',
   '.docx',
+  '.odt',
+  '.pptx',
+  '.rtf',
+  '.msg',
+  '.eml',
+  '.html',
+  '.htm',
   '.txt',
   '.jpg',
   '.jpeg',
@@ -245,29 +265,64 @@ ipcMain.handle(
 );
 
 /**
- * Unsichtbare lokale Textauslese für PDF & Word (.docx) im Main-Process (100 % offline, kein Terminal).
+ * Unsichtbare lokale Dokumentauslese (.pdf, .docx, .odt, .pptx, .msg, .eml, .rtf, .html, Text) im Main-Process.
  */
 ipcMain.handle(
   'file:extract-document',
   async (_event, { fileName, bytes }: { fileName: string; bytes: number[] | Uint8Array }) => {
-    const ext = path.extname(fileName).toLowerCase();
     const buffer = Buffer.from(bytes);
+    return await extractUniversalDocument(fileName, buffer);
+  },
+);
 
-    if (ext === '.pdf') {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const pdfParse = require('pdf-parse/lib/pdf-parse.js') as (
-        buf: Buffer,
-      ) => Promise<{ text: string }>;
-      const parsed = await pdfParse(buffer);
-      return { text: parsed.text ?? '' };
-    }
+/**
+ * Lokale Offline-Auslese für Microsoft Access (.accdb / .mdb) Datenbanktabellen.
+ */
+ipcMain.handle(
+  'file:inspect-accdb',
+  async (_event, { fileName, bytes }: { fileName: string; bytes: number[] | Uint8Array }) => {
+    const buffer = Buffer.from(bytes);
+    const sheets = await inspectAccessDatabase(fileName, buffer);
+    return { sheets };
+  },
+);
 
-    if (ext === '.docx') {
-      const result = await mammoth.extractRawText({ buffer });
-      return { text: result.value ?? '' };
-    }
+/**
+ * Direkte Verbindung zu lokal installiertem Windows Outlook Classic (ohne Azure App Registration).
+ */
+ipcMain.handle('outlook:local-connect', async () => {
+  return await connectLocalOutlook();
+});
 
-    return { text: buffer.toString('utf8') };
+ipcMain.handle('outlook:local-list-folders', async () => {
+  return await listLocalOutlookFolders();
+});
+
+ipcMain.handle('outlook:local-create-folder', async (_event, { displayName }: { displayName: string }) => {
+  return await createLocalOutlookFolder(displayName);
+});
+
+ipcMain.handle('outlook:local-list-contacts', async () => {
+  return await listLocalOutlookContacts();
+});
+
+ipcMain.handle(
+  'outlook:local-sync',
+  async (_event, params: { folderId: string; items: LocalSyncRequestItem[] }) => {
+    return await syncLocalOutlookContacts(params);
+  },
+);
+
+ipcMain.handle(
+  'outlook:local-undo',
+  async (
+    _event,
+    params: {
+      deleteIds: string[];
+      restoreItems: Array<{ entryId: string; payload: Record<string, unknown> }>;
+    },
+  ) => {
+    return await undoLocalOutlookSync(params);
   },
 );
 

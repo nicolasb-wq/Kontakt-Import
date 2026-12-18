@@ -3,13 +3,18 @@ import {
   classifyFile,
   decodeTextBuffer,
   getFileExtension,
+  inspectRawSheets,
   inspectTabularBuffer,
   normalizeContact,
+  parseEmlText,
   parseJsonText,
   parseLdifText,
   parseMeCardText,
   parseUnstructuredTextHeuristic,
   parseVCardText,
+  parseXmlContacts,
+  stripHtmlToText,
+  stripRtfToText,
   type Contact,
   type ExtractResponse,
   type MappingPreset,
@@ -21,7 +26,8 @@ export const BACKEND_URL = (
 ).replace(/\/$/, '');
 
 const PRESETS_KEY = 'kontakt_import_mapping_presets_v1';
-const TABULAR_EXTENSIONS = new Set(['csv', 'tsv', 'xlsx', 'xls', 'xlsm', 'xlsb']);
+const TABULAR_EXTENSIONS = new Set(['csv', 'tsv', 'xlsx', 'xls', 'xlsm', 'xlsb', 'ods']);
+const ACCESS_EXTENSIONS = new Set(['accdb', 'mdb']);
 
 export interface ProcessedBatch {
   contacts: Contact[];
@@ -72,6 +78,40 @@ export async function processUploadedFiles(
     const ext = getFileExtension(file.name);
 
     try {
+      if (ACCESS_EXTENSIONS.has(ext)) {
+        if (window.kontaktDesktop?.inspectAccdb) {
+          const buf = new Uint8Array(await file.arrayBuffer());
+          const extracted = await window.kontaktDesktop.inspectAccdb({
+            fileName: file.name,
+            bytes: Array.from(buf),
+          });
+          const inspection = inspectRawSheets(file.name, extracted.sheets, 'accdb');
+          if (inspection.sheets.length === 0) {
+            notices.push(`In der Access-Datenbank "${file.name}" wurden keine Kontakttabellen gefunden.`);
+          } else {
+            pendingTables.push(inspection);
+          }
+        } else {
+          const formData = new FormData();
+          formData.append('file', file);
+          const res = await fetch(`${BACKEND_URL}/api/extract/accdb`, {
+            method: 'POST',
+            body: formData,
+          });
+          if (!res.ok) {
+            const err = (await res.json().catch(() => ({}))) as { error?: string };
+            throw new Error(err.error || `Backend HTTP ${res.status}`);
+          }
+          const inspection = (await res.json()) as TabularInspection;
+          if (inspection.sheets.length === 0) {
+            notices.push(`In der Access-Datenbank "${file.name}" wurden keine Kontakttabellen gefunden.`);
+          } else {
+            pendingTables.push(inspection);
+          }
+        }
+        continue;
+      }
+
       if (TABULAR_EXTENSIONS.has(ext)) {
         const buf = await file.arrayBuffer();
         const inspection = inspectTabularBuffer(buf, file.name);
@@ -83,7 +123,7 @@ export async function processUploadedFiles(
         continue;
       }
 
-      if (kind === 'structured') {
+      if (kind === 'structured' || ext === 'xml') {
         const buf = await file.arrayBuffer();
         const decoded = decodeTextBuffer(buf);
         let parsed: Contact[] = [];
@@ -94,6 +134,8 @@ export async function processUploadedFiles(
           parsed = parseLdifText(decoded.text, file.name, defaultCountryCode);
         } else if (ext === 'json') {
           parsed = parseJsonText(decoded.text, file.name, defaultCountryCode);
+        } else if (ext === 'xml') {
+          parsed = parseXmlContacts(decoded.text, file.name, defaultCountryCode);
         }
 
         allContacts.push(...parsed);
@@ -145,16 +187,32 @@ export async function processUploadedFiles(
         continue;
       }
 
-      // Unstrukturierte Dokumente: PDF / DOCX / TXT
+      if (ext === 'eml') {
+        const buf = await file.arrayBuffer();
+        const emlContacts = parseEmlText(decodeTextBuffer(buf).text, file.name, defaultCountryCode);
+        if (emlContacts.length > 0) {
+          allContacts.push(...emlContacts);
+          sources.push({ name: file.name, count: emlContacts.length, mode: 'local' });
+          continue;
+        }
+      }
+
+      // Universelle Dokumenten-Extraktion: PDF, DOCX, ODT, PPTX, MSG, RTF, HTML, TXT, MD und alle Textformate
       let localText = '';
-      if ((ext === 'pdf' || ext === 'docx') && window.kontaktDesktop?.extractDocument) {
+      if (ext === 'rtf') {
+        const buf = await file.arrayBuffer();
+        localText = stripRtfToText(new TextDecoder('latin1').decode(buf));
+      } else if (ext === 'html' || ext === 'htm') {
+        const buf = await file.arrayBuffer();
+        localText = stripHtmlToText(decodeTextBuffer(buf).text);
+      } else if (window.kontaktDesktop?.extractDocument) {
         const buf = new Uint8Array(await file.arrayBuffer());
         const extracted = await window.kontaktDesktop.extractDocument({
           fileName: file.name,
           bytes: Array.from(buf),
         });
         localText = extracted.text ?? '';
-      } else if (ext === 'txt' || ext === 'md' || ext === 'eml') {
+      } else if (ext === 'txt' || ext === 'md' || ext === 'eml' || ext === 'log') {
         const buf = await file.arrayBuffer();
         localText = decodeTextBuffer(buf).text;
       }

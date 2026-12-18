@@ -1,20 +1,31 @@
 import { createRequire } from 'node:module';
+import MsgReaderRaw from '@kenjiuno/msgreader';
 import cors from 'cors';
 import express, { type Express } from 'express';
 import rateLimit from 'express-rate-limit';
+import JSZip from 'jszip';
 import mammoth from 'mammoth';
+import MDBReader from 'mdb-reader';
 import multer from 'multer';
 import {
   classifyFile,
   contactsToVCard,
+  decodeTextBuffer,
   getFileExtension,
+  inspectRawSheets,
   isValidEmail,
+  parseEmlText,
+  parseXmlContacts,
+  stripHtmlToText,
+  stripRtfToText,
   type Contact,
 } from '@kontakt-import/shared';
 import { extractContactsFromImage, extractContactsFromText, getAiConfig } from './aiExtractor.js';
 import { sendVCardEmail } from './emailService.js';
 
 const require = createRequire(import.meta.url);
+const MsgReader =
+  (MsgReaderRaw as unknown as { default?: typeof MsgReaderRaw }).default ?? MsgReaderRaw;
 
 async function extractPdfText(buffer: Buffer): Promise<string> {
   const pdfParse = require('pdf-parse/lib/pdf-parse.js') as (
@@ -22,6 +33,57 @@ async function extractPdfText(buffer: Buffer): Promise<string> {
   ) => Promise<{ text: string }>;
   const parsed = await pdfParse(buffer);
   return parsed.text ?? '';
+}
+
+async function extractOdtText(buffer: Buffer): Promise<string> {
+  const zip = await JSZip.loadAsync(buffer);
+  const xml = await zip.file('content.xml')?.async('string');
+  if (!xml) return '';
+  return xml
+    .replace(/<text:line-break\s*\/>/g, '\n')
+    .replace(/<\/(?:text:p|text:h|table:table-row|table:table-cell)>/g, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+async function extractPptxText(buffer: Buffer): Promise<string> {
+  const zip = await JSZip.loadAsync(buffer);
+  const slides = Object.keys(zip.files)
+    .filter((n) => /^ppt\/slides\/slide\d+\.xml$/i.test(n))
+    .sort((a, b) => parseInt(a.match(/\d+/)?.[0] || '0', 10) - parseInt(b.match(/\d+/)?.[0] || '0', 10));
+  const out: string[] = [];
+  for (const s of slides) {
+    const xml = await zip.file(s)?.async('string');
+    if (!xml) continue;
+    const text = xml
+      .replace(/<\/a:p>/g, '\n')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n{2,}/g, '\n')
+      .trim();
+    if (text) out.push(text);
+  }
+  return out.join('\n\n---\n\n');
+}
+
+function extractMsgText(buffer: Buffer): string {
+  const reader = new MsgReader(
+    new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength),
+  );
+  const data = reader.getFileData();
+  const body = data.body?.trim()
+    ? data.body
+    : data.bodyHtml?.trim()
+      ? stripHtmlToText(data.bodyHtml)
+      : '';
+  const senderAddr =
+    (data as { senderSmtpAddress?: string; senderEmail?: string }).senderSmtpAddress ||
+    data.senderEmail ||
+    '';
+  const senderBlock = `${data.senderName || ''}\n${senderAddr}`.trim();
+  return [body, senderBlock].filter(Boolean).join('\n\n---\n\n');
 }
 
 export function createApp(): Express {
@@ -49,7 +111,7 @@ export function createApp(): Express {
   const upload = multer({
     storage: multer.memoryStorage(),
     limits: {
-      fileSize: 15 * 1024 * 1024, // 15 MB pro Datei
+      fileSize: 25 * 1024 * 1024, // 25 MB pro Datei (inkl. Access Datenbanken)
     },
   });
 
@@ -81,6 +143,46 @@ export function createApp(): Express {
     }
   });
 
+  app.post('/api/extract/accdb', upload.single('file'), async (req, res) => {
+    try {
+      const file = req.file;
+      if (!file) {
+        res.status(400).json({ error: 'Keine Access-Datei übergeben.' });
+        return;
+      }
+      const fileName = Buffer.from(file.originalname, 'latin1').toString('utf8');
+      const reader = new MDBReader(file.buffer);
+      const rawSheets: Array<{ name: string; rows: string[][] }> = [];
+
+      for (const tableName of reader.getTableNames()) {
+        if (tableName.startsWith('MSys') || tableName.startsWith('~')) continue;
+        const table = reader.getTable(tableName);
+        const colNames = table.getColumnNames();
+        const records = table.getData();
+        if (colNames.length === 0 || records.length === 0) continue;
+
+        const rows = [
+          colNames,
+          ...records.map((rec) =>
+            colNames.map((col) => {
+              const v = rec[col];
+              if (v === null || v === undefined) return '';
+              if (v instanceof Date) return Number.isNaN(v.getTime()) ? '' : v.toISOString().slice(0, 10);
+              if (Buffer.isBuffer(v) || v instanceof Uint8Array) return '';
+              return String(v).trim();
+            }),
+          ),
+        ];
+        rawSheets.push({ name: tableName, rows });
+      }
+
+      res.json(inspectRawSheets(fileName, rawSheets, 'accdb'));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Access-Datei konnte nicht gelesen werden.';
+      res.status(500).json({ error: message });
+    }
+  });
+
   app.post('/api/extract/file', upload.single('file'), async (req, res) => {
     try {
       const file = req.file;
@@ -101,14 +203,36 @@ export function createApp(): Express {
         return;
       }
 
+      if (ext === 'xml') {
+        const xmlContacts = parseXmlContacts(decodeTextBuffer(file.buffer).text, fileName);
+        res.json({ contacts: xmlContacts, mode: 'heuristic', warnings: [] });
+        return;
+      }
+
+      if (ext === 'eml') {
+        const emlContacts = parseEmlText(decodeTextBuffer(file.buffer).text, fileName);
+        res.json({ contacts: emlContacts, mode: 'heuristic', warnings: [] });
+        return;
+      }
+
       let extractedText = '';
       if (ext === 'pdf') {
         extractedText = await extractPdfText(file.buffer);
       } else if (ext === 'docx') {
         const docxResult = await mammoth.extractRawText({ buffer: file.buffer });
         extractedText = docxResult.value ?? '';
+      } else if (ext === 'odt') {
+        extractedText = await extractOdtText(file.buffer);
+      } else if (ext === 'pptx') {
+        extractedText = await extractPptxText(file.buffer);
+      } else if (ext === 'msg') {
+        extractedText = extractMsgText(file.buffer);
+      } else if (ext === 'rtf') {
+        extractedText = stripRtfToText(file.buffer.toString('latin1'));
+      } else if (ext === 'html' || ext === 'htm') {
+        extractedText = stripHtmlToText(decodeTextBuffer(file.buffer).text);
       } else {
-        extractedText = file.buffer.toString('utf8');
+        extractedText = decodeTextBuffer(file.buffer).text;
       }
 
       if (!extractedText.trim()) {

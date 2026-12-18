@@ -19,6 +19,10 @@ const STRUCTURED_EXTENSIONS = new Set([
   'xls',
   'xlsm',
   'xlsb',
+  'ods',
+  'accdb',
+  'mdb',
+  'xml',
   'vcf',
   'vcard',
   'ldif',
@@ -564,9 +568,354 @@ export function stripHtmlToText(html: string): string {
     .trim();
 }
 
+function stripRtfGroup(rtf: string, keyword: string): string {
+  let result = rtf;
+  const marker = `{\\${keyword}`;
+  let idx = result.indexOf(marker);
+  while (idx !== -1) {
+    let depth = 0;
+    let end = idx;
+    for (; end < result.length; end++) {
+      if (result[end] === '{' && result[end - 1] !== '\\') depth++;
+      else if (result[end] === '}' && result[end - 1] !== '\\') {
+        depth--;
+        if (depth <= 0) {
+          end++;
+          break;
+        }
+      }
+    }
+    result = result.slice(0, idx) + ' ' + result.slice(end);
+    idx = result.indexOf(marker);
+  }
+  return result;
+}
+
 /**
- * Lokaler Heuristik-Parser für unstrukturierten Text (z. B. E-Mail-Signaturen, Copy & Paste)
- * als schneller Offline-Fallback, wenn keine KI-API konfiguriert ist.
+ * Konvertiert RTF-Dokumente (.rtf) inkl. Windows-1252-Hex-Umlauten (\'fc -> ü) in Klartext.
+ */
+export function stripRtfToText(rtf: string): string {
+  let text = rtf;
+  for (const kw of ['fonttbl', 'colortbl', 'stylesheet', 'info', 'pict', 'object', '*']) {
+    text = stripRtfGroup(text, kw);
+  }
+  text = text
+    .replace(/\\par\b/g, '\n')
+    .replace(/\\line\b/g, '\n')
+    .replace(/\\tab\b/g, '\t');
+
+  // Unicode-Sequenzen \uN?
+  text = text.replace(/\\u(-?\d+)\??/g, (_m, codeStr: string) => {
+    let code = Number(codeStr);
+    if (code < 0) code += 65536;
+    return String.fromCharCode(code);
+  });
+
+  // Zusammenhängende \'hh Hex-Sequenzen über Windows-1252 dekodieren
+  text = text.replace(/(?:\\'[0-9a-fA-F]{2})+/g, (seq) => {
+    const matches = seq.match(/[0-9a-fA-F]{2}/g) ?? [];
+    const bytes = new Uint8Array(matches.map((h) => parseInt(h, 16)));
+    return new TextDecoder('windows-1252').decode(bytes);
+  });
+
+  // Übrige RTF-Steuerwörter und Klammern entfernen
+  text = text
+    .replace(/\\[a-zA-Z]+-?\d* ?/g, '')
+    .replace(/\\([{}\\])/g, '$1')
+    .replace(/[{}]/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return text;
+}
+
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .trim();
+}
+
+/**
+ * Extrahiert Kontakte aus strukturierten XML-Dateien oder fällt auf Texterkennung zurück.
+ */
+export function parseXmlContacts(
+  xmlText: string,
+  sourceFile: string,
+  defaultCountryCode?: string,
+): Contact[] {
+  const tagPattern =
+    /<(contact|kontakt|person|row|entry|item|record|kunde|address)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+  const contacts: Contact[] = [];
+
+  for (const match of xmlText.matchAll(tagPattern)) {
+    const inner = match[2];
+    const rowObj: Record<string, string> = {};
+    const fieldPattern = /<([a-zA-Z0-9_:-]+)\b[^>]*>([^<]*(?:<!\[CDATA\[[\s\S]*?\]\]>[^<]*)*)<\/\1>/g;
+    for (const f of inner.matchAll(fieldPattern)) {
+      const key = f[1].includes(':') ? f[1].split(':').pop()! : f[1];
+      const val = decodeXmlEntities(f[2]);
+      if (val && !rowObj[key]) {
+        rowObj[key] = val;
+      }
+    }
+    const c = rowObjectToContact(rowObj, sourceFile, defaultCountryCode);
+    if (c) contacts.push(c);
+  }
+
+  if (contacts.length > 0) {
+    return contacts;
+  }
+
+  const plain = xmlText
+    .replace(/<\/[^>]+>/g, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\n{3,}/g, '\n\n');
+  return parseUnstructuredTextHeuristic(decodeXmlEntities(plain), sourceFile, defaultCountryCode);
+}
+
+function decodeRfc2047(raw: string): string {
+  return raw.replace(/=\?([^?]+)\?([QB])\?([^?]*)\?=/gi, (_m, charset: string, enc: string, data: string) => {
+    try {
+      if (enc.toUpperCase() === 'B') {
+        const bin = atob(data);
+        const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+        return new TextDecoder(charset).decode(bytes);
+      }
+      const qp = data.replace(/_/g, ' ').replace(/=([0-9A-F]{2})/gi, (_h, hex: string) =>
+        String.fromCharCode(parseInt(hex, 16)),
+      );
+      const bytes = Uint8Array.from(qp, (ch) => ch.charCodeAt(0));
+      return new TextDecoder(charset).decode(bytes);
+    } catch {
+      return data;
+    }
+  });
+}
+
+function decodeQuotedPrintable(input: string): string {
+  const unfolded = input.replace(/=\r?\n/g, '');
+  const bytes: number[] = [];
+  for (let i = 0; i < unfolded.length; i++) {
+    if (unfolded[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(unfolded.slice(i + 1, i + 3))) {
+      bytes.push(parseInt(unfolded.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else {
+      bytes.push(unfolded.charCodeAt(i) & 0xff);
+    }
+  }
+  return new TextDecoder('utf-8').decode(new Uint8Array(bytes));
+}
+
+/**
+ * Parst E-Mail-Dateien (.eml / RFC 822): liest Signatur im Text-/HTML-Body sowie From-Header aus.
+ */
+export function parseEmlText(
+  emlText: string,
+  sourceFile: string,
+  defaultCountryCode?: string,
+): Contact[] {
+  const normalized = emlText.replace(/\r\n/g, '\n');
+  const splitIdx = normalized.indexOf('\n\n');
+  const rawHeaders = splitIdx >= 0 ? normalized.slice(0, splitIdx) : normalized;
+  const rawBody = splitIdx >= 0 ? normalized.slice(splitIdx + 2) : '';
+
+  const unfoldedHeaders = rawHeaders.replace(/\n[ \t]+/g, ' ');
+  const fromMatch = unfoldedHeaders.match(/^From:\s*(.+)$/im);
+  const transferEncMatch = unfoldedHeaders.match(/^Content-Transfer-Encoding:\s*(.+)$/im);
+  const contentTypeMatch = unfoldedHeaders.match(/^Content-Type:\s*(.+)$/im);
+
+  let decodedBody = rawBody;
+  const cte = (transferEncMatch?.[1] || '').toLowerCase();
+  if (cte.includes('quoted-printable')) {
+    decodedBody = decodeQuotedPrintable(rawBody);
+  } else if (cte.includes('base64')) {
+    try {
+      const bin = atob(rawBody.replace(/\s+/g, ''));
+      const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+      decodedBody = new TextDecoder('utf-8').decode(bytes);
+    } catch {
+      decodedBody = rawBody;
+    }
+  } else if (/=3D|=\r?\n|=[A-F0-9]{2}/i.test(rawBody)) {
+    decodedBody = decodeQuotedPrintable(rawBody);
+  }
+
+  // Bei multipart-E-Mails einzelne Text/HTML-Teile aufräumen
+  const plainBody =
+    contentTypeMatch?.[1]?.toLowerCase().includes('html') || /<html|<div|<p>/i.test(decodedBody)
+      ? stripHtmlToText(decodedBody)
+      : decodedBody;
+
+  const fromContacts: Contact[] = [];
+  if (fromMatch?.[1]) {
+    const fromDecoded = decodeRfc2047(fromMatch[1]);
+    const angle = fromDecoded.match(/^(?:"?([^"<]+)"?\s*)?<([^>\s]+@[^>\s]+)>/);
+    const bare = fromDecoded.match(/([^\s<>]+@[^\s<>]+)/);
+    const email = angle?.[2] || bare?.[1];
+    const name = angle?.[1]?.trim();
+    if (email) {
+      fromContacts.push(
+        normalizeContact(
+          {
+            fullName: name,
+            emails: [{ address: email }],
+          },
+          sourceFile,
+          defaultCountryCode,
+        ),
+      );
+    }
+  }
+
+  const bodyContacts = parseUnstructuredTextHeuristic(plainBody, sourceFile, defaultCountryCode);
+  if (bodyContacts.length > 0) {
+    return bodyContacts;
+  }
+
+  return fromContacts;
+}
+
+function parseSingleBlockToContact(
+  block: string,
+  sourceFile: string,
+  defaultCountryCode?: string,
+): Contact | null {
+  const emailMatches = block.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) ?? [];
+  const phoneMatches =
+    block.match(/(?:\+|00)?\d[\d\s()/.-]{6,}\d/g)?.filter((m) => {
+      const digits = m.replace(/\D/g, '');
+      // Keine reinen Datumsangaben wie 15.04.1988 als Telefonnummer behandeln
+      if (/^\d{1,2}\.\d{1,2}\.\d{4}$/.test(m.trim())) return false;
+      return digits.length >= 7;
+    }) ?? [];
+  const urlMatch = block.match(/(?:https?:\/\/|www\.)[^\s,;<>]+/i)?.[0];
+
+  if (emailMatches.length === 0 && phoneMatches.length === 0) {
+    return null;
+  }
+
+  const lines = block
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  // Wenn es eine einzeilige kompakte Tabellenzeile ist (z. B. "Max Mustermann | Firma GmbH | max@test.de | +49...")
+  if (lines.length === 1) {
+    let remainder = lines[0];
+    for (const em of emailMatches) remainder = remainder.replace(em, ' ');
+    for (const ph of phoneMatches) remainder = remainder.replace(ph, ' ');
+    if (urlMatch) remainder = remainder.replace(urlMatch, ' ');
+
+    const segments = remainder
+      .split(/[|;\t]+|\s+-\s+|,\s*/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2);
+
+    const companySeg = segments.find((s) =>
+      /(?:gmbh|ag\b|kg\b|ohg|ug\b|inc\.|ltd\.|llc|corp\.|e\.v\.|mbh|gbr|se\b|co\.)/i.test(s),
+    );
+    const nameSeg = segments.find((s) => s !== companySeg && !/^\d{5}/.test(s));
+    const jobSeg = segments.find(
+      (s) => s !== companySeg && s !== nameSeg && !/^\d{5}/.test(s) && s.length <= 50,
+    );
+
+    const phones: ContactPhone[] = phoneMatches.map((raw) => ({
+      number: raw,
+      type: /^(?:\+49|0049|0)\s*1[567]/.test(raw.trim()) ? 'mobile' : 'business',
+    }));
+
+    return normalizeContact(
+      {
+        fullName: nameSeg,
+        company: companySeg,
+        jobTitle: jobSeg,
+        emails: emailMatches.map((address) => ({ address })),
+        phones,
+        website: urlMatch,
+      },
+      sourceFile,
+      defaultCountryCode,
+    );
+  }
+
+  const nameLine = lines.find(
+    (l) =>
+      !l.includes('@') &&
+      !/(?:tel|fax|mobil|mobile|phone|http|www\.)/i.test(l) &&
+      !/^\+?\d[\d\s()/.-]{5,}$/.test(l) &&
+      l.length <= 60,
+  );
+
+  const companyLine = lines.find(
+    (l) =>
+      l !== nameLine &&
+      /(?:gmbh|ag|kg|ohg|ug|inc\.|ltd\.|llc|corp\.|e\.v\.|mbh|gbr|se\b|co\.)/i.test(l),
+  );
+
+  const jobLine = lines.find(
+    (l) =>
+      l !== nameLine &&
+      l !== companyLine &&
+      !l.includes('@') &&
+      !/(?:tel|fax|mobil|mobile|phone|http|www\.|str\.|straße|strasse|\d{5})/i.test(l) &&
+      l.length <= 60,
+  );
+
+  const addrMatch = block.match(/\b(\d{5})\s+([A-ZÄÖÜ][a-zäöüßA-ZÄÖÜ\s-]{2,30})/);
+  const streetLine = lines.find((l) => /(?:str\.|straße|strasse|weg|allee|platz|ring)\s+\d+/i.test(l));
+  const bdayMatch = block.match(
+    /(?:geburtstag|geb\.|birthday|dob)\s*:?\s*(\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{2}-\d{2})/i,
+  );
+
+  const phones: ContactPhone[] = phoneMatches.map((raw) => {
+    const idx = block.indexOf(raw);
+    const context = block.slice(Math.max(0, idx - 20), idx).toLowerCase();
+    const isMobile =
+      context.includes('mobil') ||
+      context.includes('handy') ||
+      context.includes('cell') ||
+      /^(?:\+49|0049|0)\s*1[567]/.test(raw.trim());
+    return {
+      number: raw,
+      type: isMobile ? 'mobile' : 'business',
+    };
+  });
+
+  const addresses: ContactAddress[] = [];
+  if (streetLine || addrMatch) {
+    addresses.push({
+      type: 'business',
+      street: streetLine,
+      postalCode: addrMatch?.[1],
+      city: addrMatch?.[2]?.trim(),
+    });
+  }
+
+  return normalizeContact(
+    {
+      fullName: nameLine,
+      company: companyLine,
+      jobTitle: jobLine,
+      emails: emailMatches.map((address) => ({ address })),
+      phones,
+      addresses,
+      website: urlMatch,
+      birthday: bdayMatch?.[1],
+    },
+    sourceFile,
+    defaultCountryCode,
+  );
+}
+
+/**
+ * Lokaler Heuristik-Parser für unstrukturierten Text (Signaturen, PDFs, Word, PowerPoint, Copy & Paste).
+ * Erkennt sowohl mehrzeilige Kontaktblöcke als auch kompakte Zeilen-Listen (z. B. PDF-Tabellen).
  */
 export function parseUnstructuredTextHeuristic(
   text: string,
@@ -584,86 +933,42 @@ export function parseUnstructuredTextHeuristic(
   const contacts: Contact[] = [];
 
   for (const block of blocks) {
-    const emailMatches = block.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) ?? [];
-    const phoneMatches =
-      block.match(/(?:\+|00)?\d[\d\s()/.-]{6,}\d/g)?.filter((m) => m.replace(/\D/g, '').length >= 7) ??
-      [];
-    const urlMatch = block.match(/(?:https?:\/\/|www\.)[^\s,;<>]+/i)?.[0];
-
-    if (emailMatches.length === 0 && phoneMatches.length === 0) {
-      continue;
-    }
-
     const lines = block
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
 
-    const nameLine = lines.find(
-      (l) =>
-        !l.includes('@') &&
-        !/(?:tel|fax|mobil|mobile|phone|http|www\.)/i.test(l) &&
-        !/^\+?\d[\d\s()/.-]{5,}$/.test(l) &&
-        l.length <= 60,
-    );
-
-    const companyLine = lines.find(
-      (l) =>
-        l !== nameLine &&
-        /(?:gmbh|ag|kg|ohg|ug|inc\.|ltd\.|llc|corp\.|e\.v\.|mbh|gbr|se\b|co\.)/i.test(l),
-    );
-
-    const jobLine = lines.find(
-      (l) =>
-        l !== nameLine &&
-        l !== companyLine &&
-        !l.includes('@') &&
-        !/(?:tel|fax|mobil|mobile|phone|http|www\.|str\.|straße|strasse|\d{5})/i.test(l) &&
-        l.length <= 60,
-    );
-
-    const addrMatch = block.match(/\b(\d{5})\s+([A-ZÄÖÜ][a-zäöüßA-ZÄÖÜ\s-]{2,30})/);
-    const streetLine = lines.find((l) => /(?:str\.|straße|strasse|weg|allee|platz|ring)\s+\d+/i.test(l));
-
-    const phones: ContactPhone[] = phoneMatches.map((raw) => {
-      const idx = block.indexOf(raw);
-      const context = block.slice(Math.max(0, idx - 20), idx).toLowerCase();
-      const isMobile =
-        context.includes('mobil') ||
-        context.includes('handy') ||
-        context.includes('cell') ||
-        /^(?:\+49|0049|0)\s*1[567]/.test(raw.trim());
-      return {
-        number: raw,
-        type: isMobile ? 'mobile' : 'business',
-      };
+    const standaloneContactLines = lines.filter((l) => {
+      const hasEmail = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(l);
+      const hasPhone = /(?:\+|00)?\d[\d\s()/.-]{6,}\d/.test(l);
+      if (!hasEmail && !hasPhone) return false;
+      const stripped = l
+        .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, ' ')
+        .replace(/(?:\+|00)?\d[\d\s()/.-]{6,}\d/g, ' ')
+        .replace(/(?:https?:\/\/|www\.)[^\s,;<>]+/gi, ' ')
+        .replace(/\b(?:tel(?:efon)?|mobil(?:e)?|handy|fax|telefax|phone|e-?mail|mail|web(?:site)?)\b:?/gi, ' ')
+        .replace(/[^a-zA-ZäöüßÄÖÜ]/g, '');
+      return stripped.length >= 3;
     });
 
-    const addresses: ContactAddress[] = [];
-    if (streetLine || addrMatch) {
-      addresses.push({
-        type: 'business',
-        street: streetLine,
-        postalCode: addrMatch?.[1],
-        city: addrMatch?.[2]?.trim(),
-      });
+    const linesWithOnlyEmail = lines.filter(
+      (l) => /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(l),
+    );
+
+    // Kompakte Mehrzeilen-Liste (z. B. aus PDF/Word/PPTX-Tabelle ohne Leerzeilen)
+    if (
+      standaloneContactLines.length >= 2 ||
+      (linesWithOnlyEmail.length >= 2 && linesWithOnlyEmail.length === lines.length)
+    ) {
+      for (const line of lines) {
+        const c = parseSingleBlockToContact(line, sourceFile, defaultCountryCode);
+        if (c) contacts.push(c);
+      }
+      continue;
     }
 
-    contacts.push(
-      normalizeContact(
-        {
-          fullName: nameLine,
-          company: companyLine,
-          jobTitle: jobLine,
-          emails: emailMatches.map((address) => ({ address })),
-          phones,
-          addresses,
-          website: urlMatch,
-        },
-        sourceFile,
-        defaultCountryCode,
-      ),
-    );
+    const c = parseSingleBlockToContact(block, sourceFile, defaultCountryCode);
+    if (c) contacts.push(c);
   }
 
   return contacts;
