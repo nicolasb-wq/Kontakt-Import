@@ -14,6 +14,8 @@
 import { useRef, useState } from 'react';
 import {
   ArrowRight,
+  ChevronDown,
+  ChevronUp,
   ClipboardPaste,
   Database,
   Download,
@@ -57,6 +59,8 @@ interface SourceSummary {
 interface UploadStepProps {
   /** Aktive Benutzeroberflächen-Sprache (`de` oder `en`). */
   language: Language;
+  /** Aktiviert die reduzierte, besonders einfach lesbare Oberfläche (Hick’s Law & Progressive Disclosure). */
+  guidedMode?: boolean;
   /** Kennzeichnet, ob aktuell ein Datei- oder Text-Scan läuft (sperrt Dropzone und Queue-Edits). */
   isProcessing: boolean;
   /** Gesamtzahl der bisher geladenen Kontakte über alle verarbeiteten Quellen hinweg. */
@@ -100,6 +104,7 @@ interface UploadStepProps {
  */
 export function UploadStep({
   language,
+  guidedMode = true,
   isProcessing,
   contactCount,
   sources,
@@ -128,6 +133,8 @@ export function UploadStep({
   const [dragging, setDragging] = useState(false);
   // Eingabetext im Zwischenablage-/Signatur-Feld
   const [pastedText, setPastedText] = useState('');
+  // Einklapp-Zustand für Nebenoptionen (Text einfügen / Beispieldateien) im Geführten Modus
+  const [showExtraOptions, setShowExtraOptions] = useState(false);
 
   /**
    * Verarbeitet per Drag & Drop abgelegte Dateien und legt sie in die Scan-Warteschlange.
@@ -238,42 +245,45 @@ export function UploadStep({
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-            {t.title}
-          </h2>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{t.description}</p>
-        </div>
+      {/* Im Profi-Modus volle Titel- und Beispielleiste anzeigen; im Geführten Modus übernimmt das Coach-Banner die Führung */}
+      {!guidedMode && (
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h2 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+              {t.title}
+            </h2>
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{t.description}</p>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => downloadSample('xlsx')}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-2xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-          >
-            <Download className="h-3.5 w-3.5" />
-            {t.sampleExcel}
-          </button>
-          <button
-            type="button"
-            onClick={() => downloadSample('csv')}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-2xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-          >
-            <Download className="h-3.5 w-3.5" />
-            {t.sampleCsv}
-          </button>
-          <button
-            type="button"
-            onClick={onLoadSamples}
-            disabled={isProcessing}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 shadow-2xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-          >
-            <Wand2 className="h-3.5 w-3.5 text-[#0078d4] dark:text-[#4cc2ff]" />
-            {t.loadDemoButton}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => downloadSample('xlsx')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-2xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {t.sampleExcel}
+            </button>
+            <button
+              type="button"
+              onClick={() => downloadSample('csv')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-2xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {t.sampleCsv}
+            </button>
+            <button
+              type="button"
+              onClick={onLoadSamples}
+              disabled={isProcessing}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 shadow-2xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <Wand2 className="h-3.5 w-3.5 text-[#0078d4] dark:text-[#4cc2ff]" />
+              {t.loadDemoButton}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Drag & Drop Card (während laufendem Scan gesperrt) */}
       <div
@@ -322,21 +332,44 @@ export function UploadStep({
           className="hidden"
         />
 
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#0078d4]/10 text-[#0078d4] transition-transform group-hover:scale-105 dark:bg-[#4cc2ff]/15 dark:text-[#4cc2ff]">
+        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[#0078d4]/10 text-[#0078d4] transition-transform group-hover:scale-105 dark:bg-[#4cc2ff]/15 dark:text-[#4cc2ff]">
           {/* Zeigt während des Scannens einen Spinner statt des Upload-Symbols */}
           {isProcessing ? (
-            <Loader2 className="h-7 w-7 animate-spin" />
+            <Loader2 className="h-8 w-8 animate-spin" />
           ) : (
-            <UploadCloud className="h-7 w-7" />
+            <UploadCloud className="h-8 w-8" />
           )}
         </div>
 
-        <p className="mt-4 text-base font-semibold text-slate-900 dark:text-slate-100">
-          {isProcessing ? t.processing : t.dropTitle}
+        <p className={`mt-4 font-semibold text-slate-900 dark:text-slate-100 ${guidedMode ? 'text-xl' : 'text-base'}`}>
+          {isProcessing
+            ? t.processing
+            : guidedMode
+              ? language === 'de'
+                ? 'Kontakt-Datei hier ablegen oder auswählen'
+                : 'Drop your contact file here or choose from PC'
+              : t.dropTitle}
         </p>
-        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{t.dropHint}</p>
+        <p className={`mt-1.5 text-slate-500 dark:text-slate-400 ${guidedMode ? 'text-sm' : 'text-xs'}`}>
+          {t.dropHint}
+        </p>
 
-        <div className="mt-4 flex justify-center">
+        {/* Im Geführten Modus: großer, unverwechselbarer Hauptknopf nach Fitts’s Law & Von-Restorff-Effekt */}
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+          {guidedMode && (
+            <button
+              type="button"
+              disabled={isProcessing}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!isProcessing) inputRef.current?.click();
+              }}
+              className="inline-flex min-h-[52px] items-center gap-2.5 rounded-xl bg-[#0078d4] px-7 py-3 text-base font-bold text-white shadow-md hover:bg-[#106ebe] disabled:opacity-50 dark:bg-[#4cc2ff] dark:text-slate-950 dark:hover:bg-[#3aa8e0]"
+            >
+              <UploadCloud className="h-5 w-5" />
+              {language === 'de' ? 'Datei vom PC auswählen' : 'Choose file from PC'}
+            </button>
+          )}
           <button
             type="button"
             disabled={isProcessing}
@@ -344,31 +377,36 @@ export function UploadStep({
               e.stopPropagation();
               handleFolderClick();
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className={`inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 ${
+              guidedMode ? 'min-h-[52px] px-5 py-3 text-sm' : 'px-3.5 py-1.5 text-xs'
+            }`}
           >
-            <FolderOpen className="h-3.5 w-3.5 text-[#0078d4] dark:text-[#4cc2ff]" />
+            <FolderOpen className="h-4 w-4 text-[#0078d4] dark:text-[#4cc2ff]" />
             {t.pickFolder}
           </button>
         </div>
 
-        <div className="mt-5 flex flex-wrap justify-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            {t.localBadge}
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-[#0078d4] dark:bg-blue-950/60 dark:text-[#4cc2ff]">
-            <Sparkles className="h-3.5 w-3.5" />
-            {t.aiBadge}
-          </span>
-        </div>
+        {/* Format-Badges im Profi-Modus direkt einblenden (im Einfach-Modus visuell ruhig halten) */}
+        {!guidedMode && (
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              {t.localBadge}
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-[#0078d4] dark:bg-blue-950/60 dark:text-[#4cc2ff]">
+              <Sparkles className="h-3.5 w-3.5" />
+              {t.aiBadge}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Warteschlangen-Steuerung & Live-Fortschritt: nur einblenden, wenn Dateien vorgemerkt sind oder ein Scan läuft */}
       {(queuedFiles.length > 0 || isProcessing) && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-[#1e222a]">
+        <div className="rounded-2xl border-2 border-emerald-200 bg-white p-5 shadow-xs dark:border-emerald-900/60 dark:bg-[#1e222a]">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <h3 className={`font-semibold text-slate-900 dark:text-slate-100 ${guidedMode ? 'text-base' : 'text-sm'}`}>
                 {t.queueTitle} ({queuedFiles.length})
               </h3>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{t.queueHint}</p>
@@ -486,7 +524,7 @@ export function UploadStep({
               </div>
               {/* Visueller Fortschrittsbalken für Batch-Läufe mit bekannter Dateianzahl */}
               {scanProgress && scanProgress.total > 0 && (
-                <div className="h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                <div className="h-2 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
                   <div
                     className="h-full bg-[#0078d4] transition-all dark:bg-[#4cc2ff]"
                     style={{
@@ -504,22 +542,30 @@ export function UploadStep({
               type="button"
               disabled={isProcessing || queuedFiles.length === 0}
               onClick={onStartScan}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
+              className={`inline-flex items-center gap-2 rounded-xl bg-emerald-600 font-bold text-white shadow-md hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40 ${
+                guidedMode ? 'min-h-[52px] px-7 py-3 text-base' : 'px-5 py-2.5 text-sm'
+              }`}
             >
               {/* Spinner während aktivem Scan, sonst Start-Symbol */}
               {isProcessing ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-5 w-5 animate-spin" />
               ) : (
-                <Play className="h-4 w-4 fill-current" />
+                <Play className="h-5 w-5 fill-current" />
               )}
-              {t.startScan}
+              {guidedMode
+                ? language === 'de'
+                  ? 'Kontakte jetzt einlesen'
+                  : 'Read contacts now'
+                : t.startScan}
             </button>
 
             <button
               type="button"
               disabled={!isProcessing}
               onClick={onStopScan}
-              className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition-colors ${
+              className={`inline-flex items-center gap-2 rounded-xl font-semibold transition-colors ${
+                guidedMode ? 'min-h-[52px] px-5 py-3 text-sm' : 'px-5 py-2.5 text-sm'
+              } ${
                 isProcessing
                   ? 'bg-red-600 text-white shadow-sm hover:bg-red-700'
                   : 'cursor-not-allowed border border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500'
@@ -532,31 +578,110 @@ export function UploadStep({
         </div>
       )}
 
-      {/* Zwischenablage- & Freitext-Karte */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]">
-        <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-          <ClipboardPaste className="h-4 w-4 text-[#0078d4] dark:text-[#4cc2ff]" />
-          <span>{t.pasteTitle}</span>
-        </div>
-        <textarea
-          value={pastedText}
-          onChange={(e) => setPastedText(e.target.value)}
-          rows={4}
-          placeholder={t.pastePlaceholder}
-          className="mt-3 w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0078d4] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100 dark:focus:border-[#4cc2ff]"
-        />
-        <div className="mt-3 flex justify-end">
+      {/* Progressive Disclosure im Geführten Modus: Text-Einfügen & Beispieldateien sauber einklappbar */}
+      {guidedMode ? (
+        <div className="rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#1e222a]">
           <button
             type="button"
-            disabled={isProcessing || !pastedText.trim()}
-            onClick={handlePaste}
-            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+            onClick={() => setShowExtraOptions((v) => !v)}
+            className="flex w-full items-center justify-between px-5 py-3.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800/40"
           >
-            <Sparkles className="h-3.5 w-3.5" />
-            {t.pasteButton}
+            <span>
+              {language === 'de'
+                ? 'Weitere Optionen (Text einfügen oder mit Beispieldaten testen)'
+                : 'More options (paste text or try sample data)'}
+            </span>
+            {showExtraOptions ? (
+              <ChevronUp className="h-4 w-4 text-slate-400" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-slate-400" />
+            )}
           </button>
+
+          {showExtraOptions && (
+            <div className="space-y-4 border-t border-slate-100 p-5 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onLoadSamples}
+                  disabled={isProcessing}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <Wand2 className="h-4 w-4 text-[#0078d4] dark:text-[#4cc2ff]" />
+                  {t.loadDemoButton}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadSample('xlsx')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {t.sampleExcel}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadSample('csv')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {t.sampleCsv}
+                </button>
+              </div>
+
+              <div>
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  <ClipboardPaste className="h-4 w-4 text-[#0078d4] dark:text-[#4cc2ff]" />
+                  <span>{t.pasteTitle}</span>
+                </div>
+                <textarea
+                  value={pastedText}
+                  onChange={(e) => setPastedText(e.target.value)}
+                  rows={4}
+                  placeholder={t.pastePlaceholder}
+                  className="mt-2.5 w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0078d4] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100 dark:focus:border-[#4cc2ff]"
+                />
+                <div className="mt-2.5 flex justify-end">
+                  <button
+                    type="button"
+                    disabled={isProcessing || !pastedText.trim()}
+                    onClick={handlePaste}
+                    className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    {t.pasteButton}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
-      </div>
+      ) : (
+        /* Profi-Ansicht: Zwischenablage- & Freitext-Karte direkt sichtbar */
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+            <ClipboardPaste className="h-4 w-4 text-[#0078d4] dark:text-[#4cc2ff]" />
+            <span>{t.pasteTitle}</span>
+          </div>
+          <textarea
+            value={pastedText}
+            onChange={(e) => setPastedText(e.target.value)}
+            rows={4}
+            placeholder={t.pastePlaceholder}
+            className="mt-3 w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0078d4] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-100 dark:focus:border-[#4cc2ff]"
+          />
+          <div className="mt-3 flex justify-end">
+            <button
+              type="button"
+              disabled={isProcessing || !pastedText.trim()}
+              onClick={handlePaste}
+              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {t.pasteButton}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Hinweismeldungen aus abgeschlossenen Scan-Durchläufen */}
       {notices.length > 0 && (
@@ -572,7 +697,7 @@ export function UploadStep({
       {contactCount > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#0078d4]/30 bg-[#0078d4]/5 p-5 dark:border-[#4cc2ff]/30 dark:bg-[#4cc2ff]/10">
           <div>
-            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            <p className={`font-semibold text-slate-900 dark:text-slate-100 ${guidedMode ? 'text-base' : 'text-sm'}`}>
               {contactCount} {t.contactsFound}
             </p>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -591,7 +716,9 @@ export function UploadStep({
           <button
             type="button"
             onClick={onContinue}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#0078d4] px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#106ebe] dark:bg-[#4cc2ff] dark:text-slate-950 dark:hover:bg-[#3aa8e0]"
+            className={`inline-flex items-center gap-2 rounded-xl bg-[#0078d4] font-bold text-white shadow-sm hover:bg-[#106ebe] dark:bg-[#4cc2ff] dark:text-slate-950 dark:hover:bg-[#3aa8e0] ${
+              guidedMode ? 'min-h-[48px] px-6 py-3 text-base' : 'px-5 py-2.5 text-sm'
+            }`}
           >
             {t.continueButton}
             <ArrowRight className="h-4 w-4" />

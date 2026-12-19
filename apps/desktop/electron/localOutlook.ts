@@ -223,8 +223,21 @@ function Apply-PayloadToContact($item, $p) {
   if (Has-Prop $p 'middleName') { $item.MiddleName = Get-Str $p.middleName }
   if (Has-Prop $p 'surname') { $item.LastName = Get-Str $p.surname }
   if (Has-Prop $p 'nickName') { try { $item.NickName = Get-Str $p.nickName } catch {} }
-  if (Has-Prop $p 'displayName') {
-    try { $item.FileAs = Get-Str $p.displayName } catch {}
+  # Vollstaendigen Anzeigenamen ("Vorname Nachname") direkt in FullName, FileAs und Subject schreiben,
+  # damit Outlook ihn sofort in der Kontaktliste anzeigt (nicht erst nach dem Oeffnen des Kontakts)
+  $nameParts = @()
+  if (Has-Prop $p 'givenName') { $gVal = (Get-Str $p.givenName).Trim(); if ($gVal) { $nameParts += $gVal } }
+  if (Has-Prop $p 'middleName') { $mVal = (Get-Str $p.middleName).Trim(); if ($mVal) { $nameParts += $mVal } }
+  if (Has-Prop $p 'surname') { $sVal = (Get-Str $p.surname).Trim(); if ($sVal) { $nameParts += $sVal } }
+  $computedFullName = ($nameParts -join ' ').Trim()
+  if (-not $computedFullName -and (Has-Prop $p 'displayName')) { $computedFullName = (Get-Str $p.displayName).Trim() }
+  $fileAsVal = if (Has-Prop $p 'fileAs' -and (Get-Str $p.fileAs).Trim()) { (Get-Str $p.fileAs).Trim() } else { $computedFullName }
+  if ($computedFullName) {
+    try { $item.FullName = $computedFullName } catch {}
+    try { $item.Subject = $computedFullName } catch {}
+  }
+  if ($fileAsVal) {
+    try { $item.FileAs = $fileAsVal } catch {}
   }
   if (Has-Prop $p 'companyName') { $item.CompanyName = Get-Str $p.companyName }
   if (Has-Prop $p 'department') { $item.Department = Get-Str $p.department }

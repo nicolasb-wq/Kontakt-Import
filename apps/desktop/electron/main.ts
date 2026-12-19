@@ -41,6 +41,12 @@ import {
   type LocalSyncRequestItem,
 } from './localOutlook';
 import {
+  clearPersistedDesktopSession,
+  loadPersistedDesktopSession,
+  savePersistedDesktopSession,
+  type PersistedDesktopSession,
+} from './sessionStore';
+import {
   checkForGitHubUpdate,
   compareSemver,
   getInstalledVersion,
@@ -911,10 +917,91 @@ ipcMain.handle('update:check', async () => {
 ipcMain.handle('update:install', async () => {
   // Gepackte Builds installieren sofort beim Neustart über electron-updater; Source-Builds starten den GitHub-Updater
   if (app.isPackaged) {
-    emitUpdateStatus({ status: 'installing', currentVersion: getInstalledVersion() });
+    emitUpdateStatus({ status: 'installing', currentVersion: getInstalledVersion(), progress: 90 });
     autoUpdater.quitAndInstall(false, true);
     return { started: true };
   }
   return await installGitHubUpdate(emitUpdateStatus);
 });
+
+/**
+ * IPC-Handler `auth:microsoft-refresh`:
+ * Erneuert ein abgelaufenes Microsoft-Graph-Access-Token still über das gespeicherte `refresh_token`,
+ * damit der Nutzer über App-Neustarts hinweg angemeldet bleibt.
+ */
+ipcMain.handle(
+  'auth:microsoft-refresh',
+  async (
+    _event,
+    {
+      clientId,
+      tenantId = 'common',
+      refreshToken,
+    }: { clientId: string; tenantId?: string; refreshToken: string },
+  ) => {
+    // Pflichtparameter für den Refresh-Flow prüfen
+    if (!clientId || !refreshToken) {
+      throw new Error('Client-ID oder Refresh-Token fehlt.');
+    }
+    const safeTenantId = (tenantId ?? '').trim() || 'common';
+    const tokenUrl = `https://login.microsoftonline.com/${encodeURIComponent(safeTenantId)}/oauth2/v2.0/token`;
+    const scopes = ['openid', 'profile', 'email', 'offline_access', 'User.Read', 'Contacts.ReadWrite'];
+    const body = new URLSearchParams({
+      client_id: clientId,
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+      scope: scopes.join(' '),
+    });
+
+    const tokenRes = await fetch(tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const tokenData = (await tokenRes.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      error_description?: string;
+    };
+
+    // Fehlgeschlagene Token-Erneuerung sauber melden, damit der Client ggf. eine Neuanmeldung anbietet
+    if (!tokenRes.ok || !tokenData.access_token) {
+      throw new Error(tokenData.error_description || 'Token-Erneuerung fehlgeschlagen.');
+    }
+
+    return {
+      accessToken: tokenData.access_token,
+      refreshToken: tokenData.refresh_token || refreshToken,
+      expiresIn: tokenData.expires_in ?? 3600,
+    };
+  },
+);
+
+/**
+ * IPC-Handler `session:load`:
+ * Lädt und entschlüsselt eine dauerhaft gespeicherte Benutzersitzung über `sessionStore.ts`.
+ */
+ipcMain.handle('session:load', async () => {
+  return await loadPersistedDesktopSession();
+});
+
+/**
+ * IPC-Handler `session:save`:
+ * Speichert die aktuelle Benutzersitzung dauerhaft im OS-Tresor (`safeStorage`), bis „Abmelden“ geklickt wird.
+ */
+ipcMain.handle('session:save', async (_event, session: PersistedDesktopSession) => {
+  return await savePersistedDesktopSession(session);
+});
+
+/**
+ * IPC-Handler `session:clear`:
+ * Löscht die gespeicherte Benutzersitzung rückstandslos bei Klick auf „Abmelden“.
+ */
+ipcMain.handle('session:clear', async () => {
+  return await clearPersistedDesktopSession();
+});
+
 

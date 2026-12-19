@@ -9,6 +9,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { AlertCircle, Loader2, X } from 'lucide-react';
 import {
   detectDuplicates,
   isJunkContact,
@@ -21,6 +22,7 @@ import {
   type TabularInspection,
 } from '@kontakt-import/shared';
 import { ColumnMappingModal } from './components/ColumnMappingModal';
+import { GuidedCoachBanner } from './components/GuidedCoachBanner';
 import { Header, type HeaderUpdateState, type WizardStep } from './components/Header';
 import { HistoryModal } from './components/HistoryModal';
 import { OutlookConnectModal } from './components/OutlookConnectModal';
@@ -35,6 +37,7 @@ import {
   type ScanProgress,
 } from './services/fileProcessor';
 import {
+  clearPersistedSession,
   connectLocalWindowsOutlook,
   createDemoSession,
   createOutlookFolder,
@@ -42,21 +45,36 @@ import {
   fetchOutlookFolders,
   loginWithEmailPassword,
   loginWithMicrosoft,
+  restorePersistedSession,
+  savePersistedSession,
   type EmailPasswordCredentials,
   type MicrosoftSession,
 } from './services/graphClient';
 import { loadImportHistory, saveImportHistory } from './services/historyStore';
 
+/** `localStorage`-Schlüssel zum Merken des gewählten Bedienmodus (`true` = Geführter Einfach-Modus, `false` = Profi-Ansicht). */
+const GUIDED_MODE_KEY = 'kontakt_import_guided_mode_v1';
+
 /**
  * Zentrale React-Anwendungskomponente für Kontakt-Import.
  * Hält den globalen Anwendungszustand über alle drei Assistentenschritte hinweg
- * und reicht gezielte Callback-Handler an `Header`, `UploadStep`, `ReviewStep`, `SaveStep` und Modale durch.
+ * und reicht gezielte Callback-Handler an `Header`, `GuidedCoachBanner`, `UploadStep`, `ReviewStep`, `SaveStep` und Modale durch.
  */
 export function App() {
-  // Navigation & globale Darstellung (aktueller Assistentenschritt, UI-Sprache, Dark Mode)
+  // Navigation & globale Darstellung (aktueller Assistentenschritt, UI-Sprache, Dark Mode, Einfach-/Profi-Modus)
   const [step, setStep] = useState<WizardStep>(1);
   const [language, setLanguage] = useState<Language>('de');
   const [darkMode, setDarkMode] = useState(false);
+  const [guidedMode, setGuidedMode] = useState<boolean>(() => {
+    // Gespeicherte Nutzereinstellung laden; standardmäßig im besonders einfachen Geführten Modus starten
+    try {
+      const saved = localStorage.getItem(GUIDED_MODE_KEY);
+      if (saved === 'false') return false;
+    } catch {
+      // localStorage optional
+    }
+    return true;
+  });
 
   // Import-Pipeline: eingelesene Kontakte, offene Tabellen-Inspections, Datei-Warteschlange & Scan-Status
   const [contacts, setContacts] = useState<Contact[]>([]);
@@ -87,7 +105,7 @@ export function App() {
   const [history, setHistory] = useState<ImportHistoryEntry[]>([]);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showConnectModal, setShowConnectModal] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.3.0');
+  const [appVersion, setAppVersion] = useState('1.4.0');
   const [updateState, setUpdateState] = useState<HeaderUpdateState | null>(null);
 
   // Synchronisiert die Tailwind-`dark`-CSS-Klasse am Wurzelelement `<html>` bei Theme-Wechsel
@@ -530,7 +548,7 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[#f5f7fa] text-slate-900 transition-colors dark:bg-[#14171c] dark:text-slate-100">
-      {/* Globale Kopfzeile mit Schritt-Navigation, Konto-Status, Verlauf und Auto-Updater */}
+      {/* Globale Kopfzeile mit Schritt-Navigation, Einfach-/Profi-Umschalter, Konto-Status, Verlauf und Auto-Updater */}
       <Header
         step={step}
         onSelectStep={setStep}
@@ -539,9 +557,12 @@ export function App() {
         onToggleLanguage={() => setLanguage((l) => (l === 'de' ? 'en' : 'de'))}
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
+        guidedMode={guidedMode}
+        onToggleGuidedMode={() => setGuidedMode((g) => !g)}
         session={session}
         onOpenConnectModal={() => setShowConnectModal(true)}
         onDisconnect={() => {
+          void clearPersistedSession();
           setSession(null);
           setOutlookContacts([]);
           setContacts((prev) => detectDuplicates(prev, []));
@@ -554,11 +575,87 @@ export function App() {
         onInstallUpdate={handleInstallUpdate}
       />
 
+      {/* Sichtbares In-App-Update-Fortschritts- oder Fehlerbanner, damit Updates niemals stumm ablaufen */}
+      {updateState &&
+        (updateState.status === 'downloading' ||
+          updateState.status === 'installing' ||
+          updateState.status === 'restarting' ||
+          updateState.status === 'error') && (
+          <div className="mx-auto max-w-5xl px-6 pt-4">
+            {updateState.status === 'error' ? (
+              <div className="flex items-start justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600 dark:text-red-400" />
+                  <div>
+                    <div className="font-semibold">
+                      {language === 'de' ? 'Update-Hinweis' : 'Update notice'}
+                    </div>
+                    <p className="mt-0.5 text-xs leading-relaxed">
+                      {updateState.message ||
+                        (language === 'de'
+                          ? 'Das Update konnte nicht installiert werden.'
+                          : 'Could not install the update.')}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUpdateState(null)}
+                  className="rounded-lg p-1 text-red-500 hover:bg-red-100 dark:hover:bg-red-900/50"
+                  aria-label="Schließen"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/90 px-5 py-4 text-sm text-emerald-950 shadow-xs dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-100">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 font-semibold">
+                    <Loader2 className="h-4 w-4 animate-spin text-emerald-600 dark:text-emerald-400" />
+                    <span>
+                      {updateState.message ||
+                        (language === 'de'
+                          ? 'Update wird installiert — bitte einen Moment warten...'
+                          : 'Installing update — please wait a moment...')}
+                    </span>
+                  </div>
+                  {typeof updateState.progress === 'number' && (
+                    <span className="font-mono text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                      {updateState.progress} %
+                    </span>
+                  )}
+                </div>
+                <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-emerald-200/80 dark:bg-emerald-900/60">
+                  <div
+                    className="h-full rounded-full bg-emerald-600 transition-all duration-300 dark:bg-emerald-400"
+                    style={{
+                      width: `${Math.max(8, Math.min(100, updateState.progress ?? 35))}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
       <main className="px-6 py-8">
+        {/* Interaktiver Schritt-Begleiter im Geführten Einfach-Modus */}
+        {guidedMode && (
+          <GuidedCoachBanner
+            step={step}
+            language={language}
+            queuedCount={queuedFiles.length}
+            contactCount={contacts.length}
+            isConnected={Boolean(session)}
+            connectedLabel={session ? `${session.userName} (${session.userEmail})` : undefined}
+          />
+        )}
+
         {/* Schritt 1: Dateien, Ordner oder eingefügten Text in Warteschlange sammeln und scannen */}
         {step === 1 && (
           <UploadStep
             language={language}
+            guidedMode={guidedMode}
             isProcessing={isProcessing}
             contactCount={contacts.length}
             sources={sources}
@@ -585,6 +682,7 @@ export function App() {
             contacts={contacts}
             outlookContacts={outlookContacts}
             language={language}
+            guidedMode={guidedMode}
             defaultCountryCode={defaultCountryCode}
             isCheckingOutlook={isCheckingOutlook}
             onUpdateContact={handleUpdateContact}
@@ -609,6 +707,7 @@ export function App() {
             contacts={contacts}
             outlookContacts={outlookContacts}
             language={language}
+            guidedMode={guidedMode}
             session={session}
             folders={folders}
             onOpenConnectModal={() => setShowConnectModal(true)}

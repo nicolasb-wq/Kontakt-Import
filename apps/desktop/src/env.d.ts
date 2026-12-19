@@ -29,6 +29,18 @@ export interface DesktopBridge {
     tenantId?: string;
     loginHint?: string;
   }) => Promise<{ accessToken: string; refreshToken?: string; expiresIn: number }>;
+  /** Erneuert ein abgelaufenes Microsoft-Access-Token still über das gespeicherte Refresh-Token. */
+  refreshMicrosoftToken: (params: {
+    clientId: string;
+    tenantId?: string;
+    refreshToken: string;
+  }) => Promise<{ accessToken: string; refreshToken?: string; expiresIn: number }>;
+  /** Lädt eine zuvor OS-verschlüsselt gespeicherte Benutzersitzung beim App-Start. */
+  loadSession: () => Promise<Record<string, unknown> | null>;
+  /** Speichert die aktive Benutzersitzung dauerhaft im OS-Tresor (`safeStorage`). */
+  saveSession: (session: Record<string, unknown>) => Promise<{ saved: boolean; encrypted: boolean }>;
+  /** Entfernt die gespeicherte Benutzersitzung beim Abmelden vollständig. */
+  clearSession: () => Promise<{ cleared: boolean }>;
   /** Überprüft E-Mail-Zugangsdaten gegen den ermittelten oder angegebenen SMTP-Server. */
   verifyEmailLogin: (params: {
     email: string;
@@ -112,6 +124,7 @@ export interface DesktopBridge {
     currentVersion?: string;
     version?: string;
     message?: string;
+    progress?: number;
     canInstallDirect?: boolean;
   }>;
   /** Startet den Download bzw. die sofortige Installation eines gefundenen Updates inklusive App-Neustart. */
@@ -126,6 +139,7 @@ export interface DesktopBridge {
       currentVersion?: string;
       version?: string;
       message?: string;
+      progress?: number;
       canInstallDirect?: boolean;
     }) => void,
   ) => () => void;

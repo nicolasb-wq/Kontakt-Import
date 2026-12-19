@@ -22,6 +22,8 @@ import {
   LogOut,
   Moon,
   RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
   Sun,
 } from 'lucide-react';
 import { translations, type Language } from '../i18n';
@@ -43,6 +45,8 @@ export interface HeaderUpdateState {
   currentVersion?: string;
   /** Lokalisierte Status- oder Fortschrittsmeldung für Tooltip und Button-Text. */
   message?: string;
+  /** Optionaler Fortschritt in Prozent (0–100) für den sichtbaren Update-Balken. */
+  progress?: number;
   /** `true` bei Source-Updates oder fertig geladenem electron-updater-Paket; `false` während Background-Download. */
   canInstallDirect?: boolean;
 }
@@ -66,6 +70,10 @@ interface HeaderProps {
   darkMode: boolean;
   /** Schaltet den Dark Mode um. */
   onToggleDarkMode: () => void;
+  /** Kennzeichnet den vereinfachten „Geführten Modus“ (true = Einfach, false = Profi-Ansicht). */
+  guidedMode: boolean;
+  /** Schaltet zwischen Geführtem Modus und Profi-Ansicht um. */
+  onToggleGuidedMode: () => void;
   /** Aktive Outlook-/E-Mail-/Demo-Sitzung oder `null`, falls nicht angemeldet. */
   session: MicrosoftSession | null;
   /** Öffnet das Anmeldemodal (`OutlookConnectModal`). */
@@ -87,7 +95,7 @@ interface HeaderProps {
 }
 
 /**
- * Obere Navigationsleiste mit Schrittanzeige, Update-Button, Sitzungsstatus und Theme-Schaltern.
+ * Obere Navigationsleiste mit Schrittanzeige, Modus-Umschalter (Einfach/Profi), Update-Button, Sitzungsstatus und Theme-Schaltern.
  * @param props Steuerungs- und Anzeigedaten aus `App.tsx`.
  * @returns Gerenderte sticky `<header>`-Leiste der Anwendung.
  */
@@ -99,6 +107,8 @@ export function Header({
   onToggleLanguage,
   darkMode,
   onToggleDarkMode,
+  guidedMode,
+  onToggleGuidedMode,
   session,
   onOpenConnectModal,
   onDisconnect,
@@ -190,6 +200,41 @@ export function Header({
 
         {/* Rechte Bedienelemente */}
         <div className="flex items-center gap-2">
+          {/* Umschalter zwischen vereinfachtem Geführtem Modus („Einfach“) und Profi-Ansicht */}
+          <button
+            type="button"
+            onClick={onToggleGuidedMode}
+            title={
+              language === 'de'
+                ? guidedMode
+                  ? 'Geführter Einfach-Modus aktiv — klicken für Profi-Ansicht mit allen Zusatzoptionen'
+                  : 'Profi-Ansicht aktiv — klicken für den einfachen geführten Modus'
+                : guidedMode
+                  ? 'Guided Simple Mode active — click for Pro View'
+                  : 'Pro View active — click for Guided Simple Mode'
+            }
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              guidedMode
+                ? 'border-[#0078d4]/30 bg-[#0078d4]/10 text-[#0078d4] hover:bg-[#0078d4]/15 dark:border-[#4cc2ff]/35 dark:bg-[#4cc2ff]/15 dark:text-[#4cc2ff]'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+            }`}
+          >
+            {guidedMode ? (
+              <Sparkles className="h-3.5 w-3.5" />
+            ) : (
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {language === 'de'
+                ? guidedMode
+                  ? 'Einfach-Modus'
+                  : 'Profi-Ansicht'
+                : guidedMode
+                  ? 'Simple Mode'
+                  : 'Pro View'}
+            </span>
+          </button>
+
           {/* Update-Steuerung: entweder Direktinstallation anbieten, Fortschritt anzeigen oder Suchbutton rendern */}
           {isUpdateReady && onInstallUpdate ? (
             <button

@@ -18,6 +18,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CloudUpload,
   Download,
   FileArchive,
@@ -30,6 +32,7 @@ import {
   Play,
   Printer,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Square,
   Tag,
@@ -63,6 +66,8 @@ interface SaveStepProps {
   outlookContacts: OutlookExistingContact[];
   /** Aktive Benutzeroberflächen-Sprache (`de` oder `en`). */
   language: Language;
+  /** Aktiviert die reduzierte, besonders klare Oberfläche (Geführter Modus). */
+  guidedMode?: boolean;
   /** Aktive Sitzung (`live`, `local-outlook`, `email-smtp`, `demo`) oder `null`, falls nicht angemeldet. */
   session: MicrosoftSession | null;
   /** Verfügbare Zielordner des verbundenen Outlook-Kontos. */
@@ -94,6 +99,7 @@ export function SaveStep({
   contacts,
   outlookContacts,
   language,
+  guidedMode = true,
   session,
   folders,
   onOpenConnectModal,
@@ -135,6 +141,8 @@ export function SaveStep({
   const [zipNaming, setZipNaming] = useState<'fullname' | 'lastname_first' | 'company_name'>(
     'fullname',
   );
+  // Klappt alternative Datei-/E-Mail-Exporte im Geführten Modus erst auf Wunsch aus (Hick’s Law)
+  const [showExportCenter, setShowExportCenter] = useState(false);
 
   // Zielordner automatisch synchronisieren, sobald nach Konto-Wechsel eine neue Ordnerliste eintrifft
   useEffect(() => {
@@ -349,27 +357,33 @@ export function SaveStep({
             <button
               type="button"
               onClick={onOpenConnectModal}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#0078d4] px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#106ebe] dark:bg-[#4cc2ff] dark:text-slate-950"
+              className={`inline-flex items-center gap-2 rounded-xl bg-[#0078d4] font-bold text-white shadow-md hover:bg-[#106ebe] dark:bg-[#4cc2ff] dark:text-slate-950 ${
+                guidedMode ? 'min-h-[52px] px-7 py-3 text-base' : 'px-5 py-2.5 text-sm'
+              }`}
             >
-              <CloudUpload className="h-4 w-4" />
+              <CloudUpload className="h-5 w-5" />
               {t.openConnectModal}
             </button>
             <button
               type="button"
               onClick={handleLocalOutlookLogin}
-              className="inline-flex items-center gap-2 rounded-xl border border-emerald-600/40 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-900/60"
+              className={`inline-flex items-center gap-2 rounded-xl border border-emerald-600/40 bg-emerald-50 font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-900/60 ${
+                guidedMode ? 'min-h-[52px] px-5 py-3 text-sm' : 'px-4 py-2.5 text-sm'
+              }`}
             >
               <Laptop className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
               {t.loginLocalOutlook}
             </button>
-            <button
-              type="button"
-              onClick={onLoginDemo}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-            >
-              <Sparkles className="h-4 w-4 text-[#0078d4] dark:text-[#4cc2ff]" />
-              {t.loginDemo}
-            </button>
+            {!guidedMode && (
+              <button
+                type="button"
+                onClick={onLoginDemo}
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                <Sparkles className="h-4 w-4 text-[#0078d4] dark:text-[#4cc2ff]" />
+                {t.loginDemo}
+              </button>
+            )}
           </div>
         ) : session.mode === 'email-smtp' ? (
           <div className="mt-5 space-y-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/30">
@@ -381,7 +395,9 @@ export function SaveStep({
                 type="button"
                 disabled={sendingEmail || selectedContacts.length === 0}
                 onClick={() => sendEmailToAddress(session.userEmail)}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-45"
+                className={`inline-flex items-center gap-2 rounded-xl bg-emerald-600 font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-45 ${
+                  guidedMode ? 'min-h-[52px] px-6 py-3 text-base' : 'px-5 py-2.5 text-sm'
+                }`}
               >
                 {/* Spinner während des aktiven SMTP-Versands anzeigen */}
                 {sendingEmail ? (
@@ -415,6 +431,16 @@ export function SaveStep({
           </div>
         ) : (
           <div className="mt-6 space-y-5">
+            {/* Beruhigender Dauer-Login-Hinweis */}
+            <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2 text-xs font-medium text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span>
+                {language === 'de'
+                  ? `Dauerhaft angemeldet als ${session.userName} (${session.userEmail}) — bleibt auch nach dem Schließen gespeichert.`
+                  : `Signed in permanently as ${session.userName} (${session.userEmail}) — stays signed in after restart.`}
+              </span>
+            </div>
+
             {/* Zielordner- & Kategorien-Optionen */}
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
@@ -608,13 +634,15 @@ export function SaveStep({
                 type="button"
                 disabled={isSyncing || selectedContacts.length === 0}
                 onClick={handleSyncAll}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-6 py-3 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
+                className={`inline-flex items-center gap-2 rounded-xl bg-emerald-600 font-bold text-white shadow-md hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40 ${
+                  guidedMode ? 'min-h-[54px] px-7 py-3.5 text-base' : 'px-6 py-3 text-sm'
+                }`}
               >
                 {/* Spinner während laufender Synchronisation, sonst Start-Symbol */}
                 {isSyncing ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-5 w-5 animate-spin" />
                 ) : (
-                  <Play className="h-4 w-4 fill-current" />
+                  <Play className="h-5 w-5 fill-current" />
                 )}
                 {t.startSync} ({selectedContacts.length})
               </button>
@@ -623,7 +651,9 @@ export function SaveStep({
                 type="button"
                 disabled={!isSyncing}
                 onClick={handleStopSync}
-                className={`inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold transition-colors ${
+                className={`inline-flex items-center gap-2 rounded-xl font-semibold transition-colors ${
+                  guidedMode ? 'min-h-[54px] px-5 py-3.5 text-sm' : 'px-5 py-3 text-sm'
+                } ${
                   isSyncing
                     ? 'bg-red-600 text-white shadow-sm hover:bg-red-700'
                     : 'cursor-not-allowed border border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500'
@@ -649,35 +679,56 @@ export function SaveStep({
         )}
       </div>
 
-      {/* Fallback-E-Mail-Versand & Erweitertes Datei-Exportzentrum */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]">
-        <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-          {t.fallbackTitle}
-        </h3>
-        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{t.fallbackDesc}</p>
-
-        <form onSubmit={handleSendEmail} className="mt-4 flex flex-wrap gap-2">
-          <input
-            type="email"
-            required
-            value={emailTo}
-            onChange={(e) => setEmailTo(e.target.value)}
-            placeholder={t.emailPlaceholder}
-            className="min-w-[240px] flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-[#0078d4] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-          />
+      {/* Fallback-E-Mail-Versand & Erweitertes Datei-Exportzentrum (im Geführten Modus sauber einklappbar) */}
+      <div className="rounded-2xl border border-slate-200 bg-white shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]">
+        {guidedMode ? (
           <button
-            type="submit"
-            disabled={sendingEmail || selectedContacts.length === 0}
-            className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900"
+            type="button"
+            onClick={() => setShowExportCenter((v) => !v)}
+            className="flex w-full items-center justify-between px-6 py-4 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800/40"
           >
-            {/* Spinner während laufendem Fallback-E-Mail-Versand anzeigen */}
-            {sendingEmail ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+            <span>
+              {language === 'de'
+                ? 'Oder als Datei auf dem PC / per E-Mail speichern (vCard, Excel, CSV, PDF)'
+                : 'Or save as file on PC / send by email (vCard, Excel, CSV, PDF)'}
+            </span>
+            {showExportCenter ? (
+              <ChevronUp className="h-4 w-4 text-slate-400" />
             ) : (
-              <Mail className="h-4 w-4" />
+              <ChevronDown className="h-4 w-4 text-slate-400" />
             )}
-            {sendingEmail ? t.sendingEmail : t.sendEmailButton}
           </button>
+        ) : null}
+
+        {(!guidedMode || showExportCenter) && (
+          <div className={guidedMode ? 'border-t border-slate-100 p-6 dark:border-slate-800' : 'p-6'}>
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              {t.fallbackTitle}
+            </h3>
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{t.fallbackDesc}</p>
+
+            <form onSubmit={handleSendEmail} className="mt-4 flex flex-wrap gap-2">
+              <input
+                type="email"
+                required
+                value={emailTo}
+                onChange={(e) => setEmailTo(e.target.value)}
+                placeholder={t.emailPlaceholder}
+                className="min-w-[240px] flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-[#0078d4] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              />
+              <button
+                type="submit"
+                disabled={sendingEmail || selectedContacts.length === 0}
+                className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900"
+              >
+                {/* Spinner während laufendem Fallback-E-Mail-Versand anzeigen */}
+                {sendingEmail ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Mail className="h-4 w-4" />
+                )}
+                {sendingEmail ? t.sendingEmail : t.sendEmailButton}
+              </button>
         </form>
 
         {/* Rückmeldung des E-Mail-Versands (z. B. SMTP gesendet oder Download-Hinweis) einblenden */}
@@ -800,6 +851,8 @@ export function SaveStep({
         </div>
 
         <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{t.fallbackHint}</p>
+          </div>
+        )}
       </div>
     </div>
   );

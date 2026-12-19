@@ -223,7 +223,12 @@ export function mergeContactWithOutlook(
   const givenName = pickScalar('givenName', 'Vorname', existing.givenName, incoming.firstName);
   const middleName = pickScalar('middleName', 'Zweitname', existing.middleName, incoming.middleName);
   const surname = pickScalar('surname', 'Nachname', existing.surname, incoming.lastName);
-  const displayName = existing.displayName || incoming.displayName;
+  // Vollständigen Namen aus Vor-, Zweit- und Nachname zusammensetzen, damit Outlook sofort den vollen Namen listet
+  const combinedMergedName = [givenName, middleName, surname]
+    .map((part) => part?.trim())
+    .filter(Boolean)
+    .join(' ');
+  const displayName = combinedMergedName || existing.displayName || incoming.displayName;
   const nickName = pickScalar('nickName', 'Spitzname', existing.nickName, incoming.nickName);
   const companyName = pickScalar('companyName', 'Firma', existing.companyName, incoming.company);
   const department = pickScalar('department', 'Abteilung', existing.department, incoming.department);
@@ -457,6 +462,7 @@ export function mergeContactWithOutlook(
     middleName,
     surname,
     displayName,
+    fileAs: displayName,
     nickName,
     companyName,
     department,

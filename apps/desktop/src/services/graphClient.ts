@@ -49,7 +49,15 @@ export interface MicrosoftSession {
   mode: 'live' | 'local-outlook' | 'email-smtp' | 'demo';
   /** OAuth-Bearer-Token für Microsoft Graph (nur im Modus `live`). */
   accessToken?: string;
-  /** Flüchtige SMTP-Zugangsdaten für direkten vCard-E-Mail-Versand (nur im Modus `email-smtp`). */
+  /** OAuth-Refresh-Token zur stillen Erneuerung nach App-Neustart (nur Modus `live`). */
+  refreshToken?: string;
+  /** Ablaufzeitpunkt (Unix ms) des aktuellen Access-Tokens (nur Modus `live`). */
+  expiresAt?: number;
+  /** Azure-Client-ID für die stille Token-Erneuerung (nur Modus `live`). */
+  clientId?: string;
+  /** Azure-Tenant-ID für die stille Token-Erneuerung (nur Modus `live`). */
+  tenantId?: string;
+  /** SMTP-Zugangsdaten für direkten vCard-E-Mail-Versand (nur im Modus `email-smtp`, OS-verschlüsselt gespeichert). */
   emailCredentials?: EmailPasswordCredentials;
   /** Anzeigename des verbundenen Kontos für die Kopfzeile (`Header.tsx`). */
   userName: string;
@@ -240,7 +248,7 @@ export async function loginWithMicrosoft(
 
   saveMicrosoftConfig({ clientId, tenantId });
 
-  const { accessToken } = await window.kontaktDesktop.loginMicrosoft({
+  const { accessToken, refreshToken, expiresIn } = await window.kontaktDesktop.loginMicrosoft({
     clientId,
     tenantId,
     loginHint: loginHint?.trim() || undefined,
@@ -253,6 +261,10 @@ export async function loginWithMicrosoft(
   return {
     mode: 'live',
     accessToken,
+    refreshToken,
+    expiresAt: Date.now() + Math.max(300, (expiresIn ?? 3600) - 120) * 1000,
+    clientId,
+    tenantId,
     userName: me.displayName || 'Microsoft Nutzer',
     userEmail: me.mail || me.userPrincipalName || '',
   };
@@ -260,7 +272,7 @@ export async function loginWithMicrosoft(
 
 /**
  * Verifiziert klassische E-Mail-Zugangsdaten über den Electron-SMTP-Client und legt
- * eine flüchtige `email-smtp`-Sitzung im Arbeitsspeicher an.
+ * eine `email-smtp`-Sitzung an (wird über Electron `safeStorage` OS-verschlüsselt gemerkt).
  * @param creds E-Mail, Passwort und optionale manuelle SMTP-Host/Port-Angaben.
  * @returns Sitzungsobjekt für den direkten vCard-E-Mail-Versand in `SaveStep.tsx`.
  */
@@ -322,6 +334,98 @@ export function createDemoSession(): MicrosoftSession {
     userName: 'Max Demo (Outlook 365)',
     userEmail: 'max.demo@outlook.de',
   };
+}
+
+/**
+ * Speichert eine aktive Sitzung dauerhaft im OS-Tresor (`safeStorage`), damit der Nutzer
+ * auch nach dem Schließen und Neustarten der App angemeldet bleibt.
+ * @param session Zu speichernde Sitzung.
+ */
+export async function savePersistedSession(session: MicrosoftSession): Promise<void> {
+  // Nur in der Electron-Desktop-App steht der OS-Tresor zur Verfügung
+  if (!window.kontaktDesktop?.saveSession) return;
+  try {
+    await window.kontaktDesktop.saveSession(session as unknown as Record<string, unknown>);
+  } catch {
+    // Speicherfehler sollen den laufenden Login niemals blockieren
+  }
+}
+
+/**
+ * Löscht eine dauerhaft gespeicherte Sitzung vollständig (bei aktivem Klick auf „Abmelden“).
+ */
+export async function clearPersistedSession(): Promise<void> {
+  if (!window.kontaktDesktop?.clearSession) return;
+  try {
+    await window.kontaktDesktop.clearSession();
+  } catch {
+    // Löschfehler still abfangen
+  }
+}
+
+/**
+ * Stellt beim App-Start eine zuvor gespeicherte Benutzersitzung automatisch wieder her.
+ * Erneuert abgelaufene Microsoft-OAuth-Tokens still über `refreshToken` und prüft bei
+ * lokalem Windows Outlook die COM-Verbindung im Hintergrund.
+ * @returns Wiederhergestellte, sofort einsatzbereite `MicrosoftSession` oder `null`.
+ */
+export async function restorePersistedSession(): Promise<MicrosoftSession | null> {
+  if (!window.kontaktDesktop?.loadSession) return null;
+  try {
+    const raw = await window.kontaktDesktop.loadSession();
+    if (!raw || typeof raw !== 'object') return null;
+    const saved = raw as unknown as MicrosoftSession;
+    // Ungültige Einträge ohne Modus oder Kontonamen ignorieren
+    if (!saved.mode || !saved.userName) return null;
+
+    // Microsoft-Graph-Sitzung: abgelaufenes Access-Token still über Refresh-Token erneuern
+    if (saved.mode === 'live') {
+      const needsRefresh = !saved.accessToken || !saved.expiresAt || Date.now() >= saved.expiresAt;
+      if (needsRefresh) {
+        if (!saved.refreshToken || !saved.clientId || !window.kontaktDesktop.refreshMicrosoftToken) {
+          return null;
+        }
+        const refreshed = await window.kontaktDesktop.refreshMicrosoftToken({
+          clientId: saved.clientId,
+          tenantId: saved.tenantId || 'common',
+          refreshToken: saved.refreshToken,
+        });
+        const updated: MicrosoftSession = {
+          ...saved,
+          accessToken: refreshed.accessToken,
+          refreshToken: refreshed.refreshToken || saved.refreshToken,
+          expiresAt: Date.now() + Math.max(300, (refreshed.expiresIn ?? 3600) - 120) * 1000,
+        };
+        await savePersistedSession(updated);
+        return updated;
+      }
+      return saved;
+    }
+
+    // Lokales Windows Outlook: still prüfen, ob Outlook weiter erreichbar ist
+    if (saved.mode === 'local-outlook') {
+      if (!window.kontaktDesktop.localOutlookConnect) return null;
+      try {
+        const info = await window.kontaktDesktop.localOutlookConnect();
+        return {
+          mode: 'local-outlook',
+          userName: info.userName || saved.userName,
+          userEmail: info.userEmail || saved.userEmail,
+        };
+      } catch {
+        // Auch wenn Outlook gerade noch startet, gespeicherte Verbindung erhalten (beim Sync wird erneut verbunden)
+        return saved;
+      }
+    }
+
+    // E-Mail-/Passwort-Sitzung (OS-verschlüsselt aus safeStorage entschlüsselt) oder Demo-Modus direkt zurückgeben
+    if (saved.mode === 'email-smtp' && !saved.emailCredentials?.password) {
+      return null;
+    }
+    return saved;
+  } catch {
+    return null;
+  }
 }
 
 /**

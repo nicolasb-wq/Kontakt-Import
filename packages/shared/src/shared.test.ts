@@ -1236,6 +1236,28 @@ describe('v1.3.0 complete Outlook mapping & extraction', () => {
     expect(csvOther).toContain('Nebenweg 7');
     expect(csvOther).toContain('Bonn');
   });
+
+  // Prüft v1.4.0: Vollständiger Name ("Vorname Nachname") wird explizit in displayName & fileAs gesetzt
+  it('sets explicit Vorname Nachname on displayName and fileAs for Outlook list display', () => {
+    const contact = normalizeContact({
+      firstName: 'Nicolas',
+      lastName: 'Bauer',
+      emails: [{ address: 'nicolas@example.de' }],
+    });
+    const payload = toGraphContactPayload(contact);
+    expect(payload.displayName).toBe('Nicolas Bauer');
+    expect(payload.fileAs).toBe('Nicolas Bauer');
+
+    // Auch beim Smart-Merge gegen einen unvollständigen Outlook-Eintrag wird der volle Name hergestellt
+    const merged = mergeContactWithOutlook(contact, {
+      id: 'outlook-1',
+      displayName: 'Nicolas',
+      givenName: 'Nicolas',
+    });
+    expect(merged.mergedPayload.displayName).toBe('Nicolas Bauer');
+    expect(merged.mergedPayload.fileAs).toBe('Nicolas Bauer');
+  });
 });
+
 
 

@@ -716,13 +716,21 @@ export function toGraphContactPayload(
         }
       : undefined;
 
+  // Vollständigen Namen ("Vorname Nachname") explizit bilden, damit Outlook ihn sofort in der Kontaktliste anzeigt
+  const fullDisplayName =
+    [contact.firstName, contact.middleName, contact.lastName]
+      .map((part) => part?.trim())
+      .filter(Boolean)
+      .join(' ') || contact.displayName;
+
   const payload: Record<string, unknown> = {
     title: contact.title || undefined,
     givenName: contact.firstName || undefined,
     middleName: contact.middleName || undefined,
     surname: contact.lastName || undefined,
     nickName: contact.nickName || undefined,
-    displayName: contact.displayName,
+    displayName: fullDisplayName,
+    fileAs: fullDisplayName,
     companyName: contact.company || undefined,
     department: contact.department || undefined,
     jobTitle: contact.jobTitle || undefined,
@@ -732,7 +740,7 @@ export function toGraphContactPayload(
     // Maximal 3 E-Mail-Adressen an Microsoft Graph übergeben (API-Limit); weitere stehen in personalNotes
     emailAddresses: contact.emails.slice(0, 3).map((e) => ({
       address: e.address,
-      name: e.name || contact.displayName,
+      name: e.name || fullDisplayName,
     })),
     mobilePhone: mobilePhone || undefined,
     businessPhones,

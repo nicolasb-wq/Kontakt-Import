@@ -19,6 +19,8 @@ import {
   ArrowRight,
   Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   GitMerge,
   LayoutGrid,
@@ -61,6 +63,8 @@ interface ReviewStepProps {
   outlookContacts: OutlookExistingContact[];
   /** Aktive Benutzeroberflächen-Sprache (`de` oder `en`). */
   language: Language;
+  /** Aktiviert die vereinfachte Ansicht mit weniger Bedienelementen (Geführter Modus). */
+  guidedMode?: boolean;
   /** Standard-Landesvorwahl (z. B. `+49`), die beim Nachformatieren lokaler Nummern ergänzt wird. */
   defaultCountryCode: string;
   /** Kennzeichnet einen laufenden Live-Abgleich mit den Outlook-Bestandskontakten. */
@@ -102,6 +106,7 @@ export function ReviewStep({
   contacts,
   outlookContacts,
   language,
+  guidedMode = true,
   defaultCountryCode,
   isCheckingOutlook,
   onUpdateContact,
@@ -128,6 +133,8 @@ export function ReviewStep({
   const [sortMode, setSortMode] = useState<SortMode>('default');
   // Eingabewert für die Sammelkategorie-Zuweisung
   const [bulkCat, setBulkCat] = useState('');
+  // Klappt Profi-Werkzeuge (Vorwahl, Sammelkategorien, Sortierung) im Geführten Modus bei Bedarf auf
+  const [showAdvancedTools, setShowAdvancedTools] = useState(false);
   // Aktuell im `EditDrawer` geöffneter Kontakt oder `null`
   const [editing, setEditing] = useState<Contact | null>(null);
   // Paar aus Import- und Outlook-Kontakt für das `MergePreviewModal` oder `null`
@@ -384,32 +391,38 @@ export function ReviewStep({
     <div className="mx-auto max-w-6xl space-y-5">
       {/* Kopfzeile mit Titel und Navigations-/Abgleichsschaltflächen */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h2 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+        <h2 className={`font-semibold tracking-tight text-slate-900 dark:text-slate-100 ${guidedMode ? 'text-xl' : 'text-2xl'}`}>
           {t.title}
         </h2>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={onAddMoreFiles}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className={`inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 ${
+              guidedMode ? 'px-4 py-2.5 text-sm' : 'px-3.5 py-2 text-xs'
+            }`}
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-4 w-4" />
             {t.addMoreFiles}
           </button>
-          <button
-            type="button"
-            onClick={onCheckOutlookDuplicates}
-            disabled={isCheckingOutlook}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#0078d4]/30 bg-[#0078d4]/10 px-3.5 py-2 text-xs font-medium text-[#0078d4] hover:bg-[#0078d4]/15 dark:border-[#4cc2ff]/30 dark:bg-[#4cc2ff]/10 dark:text-[#4cc2ff]"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${isCheckingOutlook ? 'animate-spin' : ''}`} />
-            {isCheckingOutlook ? t.checkingOutlook : t.checkOutlookDupes}
-          </button>
+          {!guidedMode && (
+            <button
+              type="button"
+              onClick={onCheckOutlookDuplicates}
+              disabled={isCheckingOutlook}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#0078d4]/30 bg-[#0078d4]/10 px-3.5 py-2 text-xs font-medium text-[#0078d4] hover:bg-[#0078d4]/15 dark:border-[#4cc2ff]/30 dark:bg-[#4cc2ff]/10 dark:text-[#4cc2ff]"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isCheckingOutlook ? 'animate-spin' : ''}`} />
+              {isCheckingOutlook ? t.checkingOutlook : t.checkOutlookDupes}
+            </button>
+          )}
           <button
             type="button"
             disabled={stats.selected === 0}
             onClick={onContinueToSave}
-            className="inline-flex items-center gap-2 rounded-lg bg-[#0078d4] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#106ebe] disabled:opacity-40 dark:bg-[#4cc2ff] dark:text-slate-950"
+            className={`inline-flex items-center gap-2 rounded-xl bg-[#0078d4] font-bold text-white shadow-md hover:bg-[#106ebe] disabled:opacity-40 dark:bg-[#4cc2ff] dark:text-slate-950 ${
+              guidedMode ? 'min-h-[48px] px-6 py-3 text-base' : 'px-4 py-2 text-xs'
+            }`}
           >
             {t.nextSave} ({stats.selected})
             <ArrowRight className="h-4 w-4" />
@@ -417,16 +430,23 @@ export function ReviewStep({
         </div>
       </div>
 
-      {/* Statistik-Karten */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-        {/* Durchläuft die fünf Kennzahlen für die kompakte Statusübersicht */}
-        {[
-          { label: t.statsTotal, value: stats.total, color: 'text-slate-900 dark:text-slate-100' },
-          { label: t.statsSelected, value: stats.selected, color: 'text-[#0078d4] dark:text-[#4cc2ff]' },
-          { label: t.statsWarnings, value: stats.warnings, color: 'text-amber-600 dark:text-amber-400' },
-          { label: t.statsFileDupes, value: stats.fileDupes, color: 'text-amber-600 dark:text-amber-400' },
-          { label: t.statsOutlookDupes, value: stats.outlookDupes, color: 'text-blue-600 dark:text-blue-400' },
-        ].map((s) => (
+      {/* Statistik-Karten (im Profi-Modus alle 5, im Geführten Modus kompakt auf die wichtigsten fokussiert) */}
+      <div className={`grid grid-cols-2 gap-3 ${guidedMode ? 'sm:grid-cols-3' : 'sm:grid-cols-5'}`}>
+        {/* Durchläuft die relevanten Kennzahlen für die Statusübersicht */}
+        {(guidedMode
+          ? [
+              { label: t.statsSelected, value: stats.selected, color: 'text-[#0078d4] dark:text-[#4cc2ff]' },
+              { label: t.statsOutlookDupes, value: stats.outlookDupes, color: 'text-blue-600 dark:text-blue-400' },
+              { label: t.statsWarnings, value: stats.warnings, color: 'text-amber-600 dark:text-amber-400' },
+            ]
+          : [
+              { label: t.statsTotal, value: stats.total, color: 'text-slate-900 dark:text-slate-100' },
+              { label: t.statsSelected, value: stats.selected, color: 'text-[#0078d4] dark:text-[#4cc2ff]' },
+              { label: t.statsWarnings, value: stats.warnings, color: 'text-amber-600 dark:text-amber-400' },
+              { label: t.statsFileDupes, value: stats.fileDupes, color: 'text-amber-600 dark:text-amber-400' },
+              { label: t.statsOutlookDupes, value: stats.outlookDupes, color: 'text-blue-600 dark:text-blue-400' },
+            ]
+        ).map((s) => (
           <div
             key={s.label}
             className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]"
@@ -437,88 +457,96 @@ export function ReviewStep({
         ))}
       </div>
 
-      {/* Leiste für Sammelaktionen, Vorwahl-Ergänzung und Sammelkategorien */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-400">
-            <Sparkles className="h-3.5 w-3.5 text-[#0078d4] dark:text-[#4cc2ff]" />
-            {t.bulkTitle}
-          </span>
+      {/* Im Geführten Modus: Schnell-Bereinigung nur bei echten Duplikaten/Junk + einklappbare Profi-Werkzeuge */}
+      {(!guidedMode ||
+        stats.fileDupes > 0 ||
+        stats.outlookDupes > 0 ||
+        stats.junkCount > 0 ||
+        showAdvancedTools) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-2xs dark:border-slate-800 dark:bg-[#1e222a]">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-400">
+              <Sparkles className="h-3.5 w-3.5 text-[#0078d4] dark:text-[#4cc2ff]" />
+              {t.bulkTitle}
+            </span>
 
-          {/* Schnellaktion für Datei-Duplikate nur einblenden, wenn solche erkannt wurden */}
-          {stats.fileDupes > 0 && (
-            <button
-              type="button"
-              onClick={onBulkSkipFileDuplicates}
-              className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
-            >
-              {t.bulkSkipFileDupes}
-            </button>
-          )}
+            {/* Schnellaktion für Datei-Duplikate nur einblenden, wenn solche erkannt wurden */}
+            {stats.fileDupes > 0 && (
+              <button
+                type="button"
+                onClick={onBulkSkipFileDuplicates}
+                className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
+              >
+                {t.bulkSkipFileDupes}
+              </button>
+            )}
 
-          {/* Schnellaktion für Smart-Merge nur einblenden, wenn Outlook-Duplikate vorliegen */}
-          {stats.outlookDupes > 0 && (
-            <button
-              type="button"
-              onClick={onBulkMergeOutlookDuplicates}
-              className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300"
-            >
-              {t.bulkMergeOutlookDupes}
-            </button>
-          )}
+            {/* Schnellaktion für Smart-Merge nur einblenden, wenn Outlook-Duplikate vorliegen */}
+            {stats.outlookDupes > 0 && (
+              <button
+                type="button"
+                onClick={onBulkMergeOutlookDuplicates}
+                className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300"
+              >
+                {t.bulkMergeOutlookDupes}
+              </button>
+            )}
 
-          {/* Junk-Abwahl-Schaltfläche nur einblenden, solange noch Junk-Kontakte markiert sind */}
-          {stats.junkCount > 0 && (
-            <button
-              type="button"
-              onClick={onBulkDeselectJunk}
-              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-            >
-              {t.bulkHideJunk} ({stats.junkCount})
-            </button>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs text-slate-500">{t.countryCodeLabel}</span>
-            <select
-              value={defaultCountryCode}
-              onChange={(e) => onChangeDefaultCountryCode(e.target.value)}
-              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-            >
-              <option value="">{t.countryNone}</option>
-              <option value="+49">🇩🇪 +49</option>
-              <option value="+43">🇦🇹 +43</option>
-              <option value="+41">🇨🇭 +41</option>
-              <option value="+1">🇺🇸 +1</option>
-            </select>
+            {/* Junk-Abwahl-Schaltfläche nur einblenden, solange noch Junk-Kontakte markiert sind */}
+            {stats.junkCount > 0 && (
+              <button
+                type="button"
+                onClick={onBulkDeselectJunk}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                {t.bulkHideJunk} ({stats.junkCount})
+              </button>
+            )}
           </div>
 
-          <div className="flex items-center gap-1">
-            <input
-              value={bulkCat}
-              onChange={(e) => setBulkCat(e.target.value)}
-              placeholder={t.bulkCategoryPlaceholder}
-              className="w-44 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-            />
-            <button
-              type="button"
-              disabled={!bulkCat.trim() || stats.selected === 0}
-              onClick={() => {
-                onBulkAddCategory(bulkCat.trim());
-                setBulkCat('');
-              }}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-            >
-              <Tag className="h-3 w-3" />
-              {t.bulkCategoryApply}
-            </button>
-          </div>
-        </div>
-      </div>
+          {(!guidedMode || showAdvancedTools) && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs text-slate-500">{t.countryCodeLabel}</span>
+                <select
+                  value={defaultCountryCode}
+                  onChange={(e) => onChangeDefaultCountryCode(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                >
+                  <option value="">{t.countryNone}</option>
+                  <option value="+49">🇩🇪 +49</option>
+                  <option value="+43">🇦🇹 +43</option>
+                  <option value="+41">🇨🇭 +41</option>
+                  <option value="+1">🇺🇸 +1</option>
+                </select>
+              </div>
 
-      {/* Suche, Sortierung & 3-Modus-Ansichtsschalter */}
+              <div className="flex items-center gap-1">
+                <input
+                  value={bulkCat}
+                  onChange={(e) => setBulkCat(e.target.value)}
+                  placeholder={t.bulkCategoryPlaceholder}
+                  className="w-44 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  disabled={!bulkCat.trim() || stats.selected === 0}
+                  onClick={() => {
+                    onBulkAddCategory(bulkCat.trim());
+                    setBulkCat('');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <Tag className="h-3 w-3" />
+                  {t.bulkCategoryApply}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Suche, optionaler Werkzeuge-Schalter im Geführten Modus & 3-Modus-Ansichtsschalter */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative min-w-[240px] flex-1">
           <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
@@ -530,60 +558,79 @@ export function ReviewStep({
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-[#1e222a]">
-            <span className="text-slate-500">{t.sortLabel}</span>
-            <select
-              value={sortMode}
-              onChange={(e) => setSortMode(e.target.value as SortMode)}
-              className="bg-transparent font-medium text-slate-800 focus:outline-none dark:text-slate-100"
-            >
-              <option value="default">{t.sortDefault}</option>
-              <option value="nameAsc">{t.sortNameAsc}</option>
-              <option value="companyAsc">{t.sortCompanyAsc}</option>
-              <option value="statusFirst">{t.sortStatus}</option>
-            </select>
-          </div>
+        {guidedMode && (
+          <button
+            type="button"
+            onClick={() => setShowAdvancedTools((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#1e222a] dark:text-slate-200"
+          >
+            <span>
+              {language === 'de' ? 'Weitere Werkzeuge' : 'More tools'}
+            </span>
+            {showAdvancedTools ? (
+              <ChevronUp className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5" />
+            )}
+          </button>
+        )}
 
-          <div className="flex items-center rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-700 dark:bg-[#1e222a]">
-            <button
-              type="button"
-              onClick={() => setViewMode('table')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
-                viewMode === 'table'
-                  ? 'bg-slate-100 text-slate-900 dark:bg-slate-700 dark:text-white'
-                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
-              }`}
-            >
-              <List className="h-3.5 w-3.5" />
-              {t.flatList}
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('company')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
-                viewMode === 'company'
-                  ? 'bg-slate-100 text-slate-900 dark:bg-slate-700 dark:text-white'
-                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
-              }`}
-            >
-              <Building2 className="h-3.5 w-3.5" />
-              {t.groupByCompany}
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('cards')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
-                viewMode === 'cards'
-                  ? 'bg-slate-100 text-slate-900 dark:bg-slate-700 dark:text-white'
-                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
-              }`}
-            >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              {t.cardGrid}
-            </button>
+        {(!guidedMode || showAdvancedTools) && (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-[#1e222a]">
+              <span className="text-slate-500">{t.sortLabel}</span>
+              <select
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as SortMode)}
+                className="bg-transparent font-medium text-slate-800 focus:outline-none dark:text-slate-100"
+              >
+                <option value="default">{t.sortDefault}</option>
+                <option value="nameAsc">{t.sortNameAsc}</option>
+                <option value="companyAsc">{t.sortCompanyAsc}</option>
+                <option value="statusFirst">{t.sortStatus}</option>
+              </select>
+            </div>
+
+            <div className="flex items-center rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-700 dark:bg-[#1e222a]">
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+                  viewMode === 'table'
+                    ? 'bg-slate-100 text-slate-900 dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                {t.flatList}
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('company')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+                  viewMode === 'company'
+                    ? 'bg-slate-100 text-slate-900 dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                <Building2 className="h-3.5 w-3.5" />
+                {t.groupByCompany}
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('cards')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+                  viewMode === 'cards'
+                    ? 'bg-slate-100 text-slate-900 dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                {t.cardGrid}
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Inhaltsansicht je nach Suchtreffern und ausgewähltem ViewMode */}

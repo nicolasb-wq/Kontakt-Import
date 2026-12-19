@@ -30,6 +30,8 @@ interface UpdateEventPayload {
   version?: string;
   /** Optionale deutsche Status- oder Fehlermeldung für den Tooltip/Hinweis. */
   message?: string;
+  /** Fortschritt in Prozent (0–100) für den sichtbaren Update-Balken. */
+  progress?: number;
   /** Gibt an, ob ein Klick im Header unmittelbar die Installation/den Neustart anstoßen kann. */
   canInstallDirect?: boolean;
 }
@@ -50,6 +52,22 @@ contextBridge.exposeInMainWorld('kontaktDesktop', {
     tenantId?: string;
     loginHint?: string;
   }) => ipcRenderer.invoke('auth:microsoft-login', params),
+
+  /** Erneuert ein abgelaufenes Microsoft-Access-Token still über das gespeicherte Refresh-Token (`auth:microsoft-refresh`). */
+  refreshMicrosoftToken: (params: {
+    clientId: string;
+    tenantId?: string;
+    refreshToken: string;
+  }) => ipcRenderer.invoke('auth:microsoft-refresh', params),
+
+  /** Lädt die OS-verschlüsselte Benutzersitzung beim App-Start (`session:load`). */
+  loadSession: () => ipcRenderer.invoke('session:load'),
+
+  /** Speichert die aktive Benutzersitzung dauerhaft und OS-verschlüsselt (`session:save`). */
+  saveSession: (session: Record<string, unknown>) => ipcRenderer.invoke('session:save', session),
+
+  /** Löscht die gespeicherte Benutzersitzung vollständig bei Klick auf „Abmelden“ (`session:clear`). */
+  clearSession: () => ipcRenderer.invoke('session:clear'),
 
   /** Verifiziert E-Mail-Zugangsdaten lokal gegen den passenden SMTP-Server (`main.ts` -> `directEmail.ts`). */
   verifyEmailLogin: (params: {

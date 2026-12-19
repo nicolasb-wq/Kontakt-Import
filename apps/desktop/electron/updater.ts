@@ -21,14 +21,17 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 /** Basis-URL zum Raw-Inhalt des offiziellen GitHub-Repositories (Branch `main`). */
 const REPO_RAW_BASE = 'https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main';
 /** URL zur zentralen Root-`package.json`, aus der die aktuell veröffentlichte Versionsnummer gelesen wird. */
 const REMOTE_PKG_URL = `${REPO_RAW_BASE}/package.json`;
+/** Direkt-Download-URL für das vollständige GitHub-Quellcode-Archiv (`main`-Branch). */
+const REPO_ZIP_URL = 'https://codeload.github.com/nicolasb-wq/Kontakt-Import/zip/refs/heads/main';
 
 /**
- * Status-Payload für die Fortschritts- und Schaltflächensteuerung im Header (`Header.tsx` über `App.tsx`).
+ * Status-Payload für die Fortschritts- und Schaltflächensteuerung im Header und Update-Banner (`App.tsx` / `Header.tsx`).
  */
 export interface UpdateStatusPayload {
   /** Aktueller Zustand der Update-Prüfung oder -Installation. */
@@ -47,6 +50,8 @@ export interface UpdateStatusPayload {
   version?: string;
   /** Optionale deutschsprachige Fortschritts- oder Fehlermeldung. */
   message?: string;
+  /** Fortschritt in Prozent (0–100) für die sichtbare Fortschrittsanzeige in der App. */
+  progress?: number;
   /** Zeigt der UI an, ob ein Klick direkt installiert werden kann (Source-Updater bzw. fertig geladenes Paket). */
   canInstallDirect?: boolean;
 }
@@ -54,7 +59,7 @@ export interface UpdateStatusPayload {
 /**
  * Liest die aktuell installierte App-Version aus den lokalen `package.json`-Kandidaten.
  * Wichtig, weil im Entwicklungs- und Monorepo-Modus `app.getVersion()` oft nur die Electron-Version liefert.
- * @returns Installierte Versionszeichenkette (Fallback auf `app.getVersion()` bzw. `'1.3.0'`).
+ * @returns Installierte Versionszeichenkette (Fallback auf `app.getVersion()` bzw. `'1.4.0'`).
  */
 export function getInstalledVersion(): string {
   const candidates = [
@@ -74,7 +79,7 @@ export function getInstalledVersion(): string {
       // Nächsten Pfadkandidaten als Fallback testen, falls Lesen oder JSON-Parsing fehlschlägt
     }
   }
-  return app.getVersion() || '1.3.0';
+  return app.getVersion() || '1.4.0';
 }
 
 /**
@@ -243,11 +248,223 @@ export async function checkForGitHubUpdate(
 }
 
 /**
- * Startet die Update-Installation entweder per `electron-updater` (gepackte App) oder
- * über das plattformspezifische Installationsskript (`install.ps1` / `install.sh`) in einem isolierten Temp-Unterordner.
- * Schützt lokale `.git`-Entwickler-Checkouts vor versehentlichem Überschreiben ungesicherter Änderungen.
+ * Entpackt ein Standard-ZIP-Archiv (Store = 0, Deflate = 8) vollständig synchron in Node.js
+ * ohne externe Tools wie `powershell.exe` oder fehleranfällige Stream-Bibliotheken.
+ * Schützt gegen Zip-Slip-Pfadausbrüche.
+ * @param zipBuf Roher ZIP-Datenpuffer.
+ * @param destDir Zielverzeichnis für die entpackten Dateien.
+ */
+function extractZipBufferToDir(zipBuf: Buffer, destDir: string): void {
+  const destResolved = path.resolve(destDir);
+  fs.mkdirSync(destResolved, { recursive: true });
+
+  // End-of-Central-Directory-Signatur (0x06054b50) rückwärts am Archivende suchen
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, zipBuf.length - 65557);
+  for (let i = zipBuf.length - 22; i >= minOffset; i--) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  // Ohne gültige EOCD-Signatur liegt kein intaktes ZIP-Archiv vor
+  if (eocdOffset === -1) {
+    throw new Error('Heruntergeladenes Update-Archiv ist ungültig (kein ZIP-EOCD gefunden).');
+  }
+
+  const totalEntries = zipBuf.readUInt16LE(eocdOffset + 10);
+  const centralDirOffset = zipBuf.readUInt32LE(eocdOffset + 16);
+  let cursor = centralDirOffset;
+
+  // Jeden Eintrag im Central Directory sequenziell prüfen und sicher entpacken
+  for (let idx = 0; idx < totalEntries; idx++) {
+    // Central-Directory-Header-Signatur prüfen
+    if (cursor + 46 > zipBuf.length || zipBuf.readUInt32LE(cursor) !== 0x02014b50) {
+      throw new Error('Beschädigter ZIP-Eintrag im Update-Archiv.');
+    }
+    const compressionMethod = zipBuf.readUInt16LE(cursor + 10);
+    const compressedSize = zipBuf.readUInt32LE(cursor + 20);
+    const fileNameLen = zipBuf.readUInt16LE(cursor + 28);
+    const extraLen = zipBuf.readUInt16LE(cursor + 30);
+    const commentLen = zipBuf.readUInt16LE(cursor + 32);
+    const localHeaderOffset = zipBuf.readUInt32LE(cursor + 42);
+
+    const entryName = zipBuf.subarray(cursor + 46, cursor + 46 + fileNameLen).toString('utf8');
+    cursor += 46 + fileNameLen + extraLen + commentLen;
+
+    // Verzeichniseinträge und Pfadausbrüche (`..`) sauber behandeln
+    const normalizedRel = entryName.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!normalizedRel) continue;
+    const targetPath = path.resolve(destResolved, normalizedRel);
+    // Zip-Slip-Schutz: Zielpfad muss zwingend innerhalb von `destResolved` liegen
+    if (targetPath !== destResolved && !targetPath.startsWith(destResolved + path.sep)) {
+      throw new Error(`Unsicherer Dateipfad im Update-Archiv blockiert: ${entryName}`);
+    }
+
+    // Reine Ordner-Einträge direkt anlegen
+    if (normalizedRel.endsWith('/')) {
+      fs.mkdirSync(targetPath, { recursive: true });
+      continue;
+    }
+
+    // Lokalen Dateikopf prüfen und Nutzdaten extrahieren
+    if (
+      localHeaderOffset + 30 > zipBuf.length ||
+      zipBuf.readUInt32LE(localHeaderOffset) !== 0x04034b50
+    ) {
+      throw new Error(`Beschädigter lokaler ZIP-Header für ${entryName}.`);
+    }
+    const localNameLen = zipBuf.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = zipBuf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const compressedData = zipBuf.subarray(dataStart, dataStart + compressedSize);
+
+    let fileData: Buffer;
+    // Unterstützte Kompressionsmethoden (0 = Store, 8 = Deflate) dekodieren
+    if (compressionMethod === 0) {
+      fileData = compressedData;
+    } else if (compressionMethod === 8) {
+      fileData = zlib.inflateRawSync(compressedData);
+    } else {
+      throw new Error(`Nicht unterstützte ZIP-Kompression (${compressionMethod}) für ${entryName}.`);
+    }
+
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, fileData);
+  }
+}
+
+/** Verzeichnis- und Dateinamen, die beim In-App-Update im Installationsordner erhalten bleiben müssen. */
+const PRESERVED_ROOT_ENTRIES = new Set(['node_modules', '.env', 'runtime', '.git']);
+
+/**
+ * Kopiert den entpackten Quellbaum sicher in das bestehende Installationsverzeichnis,
+ * ohne `node_modules`, `.env`, portable `runtime` oder `.git` zu überschreiben.
+ * @param srcDir Entpacktes Stammverzeichnis aus dem GitHub-ZIP.
+ * @param destDir Lokales Installationsverzeichnis von Kontakt-Import.
+ * @param isRoot Kennzeichnet die oberste Verzeichnisebene für die Ausschlussliste.
+ */
+function copyUpdatedSourceTree(srcDir: string, destDir: string, isRoot = true): void {
+  fs.mkdirSync(destDir, { recursive: true });
+  const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  // Alle Einträge rekursiv übertragen und geschützte Laufzeitordner aussparen
+  for (const entry of entries) {
+    if (isRoot && PRESERVED_ROOT_ENTRIES.has(entry.name)) {
+      continue;
+    }
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copyUpdatedSourceTree(srcPath, destPath, false);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
+
+/**
+ * Erstellt einen Fingerabdruck aller Workspace-Abhängigkeiten (`package.json`),
+ * um zu erkennen, ob `npm install` vor dem Build tatsächlich erforderlich ist.
+ * @param rootDir Basisverzeichnis der Installation.
+ * @returns Deterministischer Vergleichs-String über alle `dependencies`/`devDependencies`.
+ */
+function readDependencySignature(rootDir: string): string {
+  const pkgPaths = [
+    path.join(rootDir, 'package.json'),
+    path.join(rootDir, 'packages', 'shared', 'package.json'),
+    path.join(rootDir, 'apps', 'backend', 'package.json'),
+    path.join(rootDir, 'apps', 'desktop', 'package.json'),
+  ];
+  const parts: string[] = [];
+  // Abhängigkeitsblöcke aller Pakete einsammeln
+  for (const p of pkgPaths) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
+      parts.push(JSON.stringify({ d: parsed.dependencies ?? {}, dev: parsed.devDependencies ?? {} }));
+    } catch {
+      parts.push('err');
+    }
+  }
+  return parts.join('|');
+}
+
+/**
+ * Führt einen `npm`-Befehl direkt im Installationsverzeichnis aus und nutzt bevorzugt
+ * die mitgelieferte portable Node.js-Runtime unter `runtime/node`, ohne PowerShell aufzurufen.
+ * @param installDir Installationsverzeichnis von Kontakt-Import.
+ * @param args Argumentliste für `npm` (z. B. `['run', 'build']`).
+ */
+function runNpmCommand(installDir: string, args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const isWin = process.platform === 'win32';
+    const portableNodeDir = path.join(installDir, 'runtime', 'node');
+    const portableBinDir = isWin ? portableNodeDir : path.join(portableNodeDir, 'bin');
+    const portableNpm = isWin
+      ? path.join(portableNodeDir, 'npm.cmd')
+      : path.join(portableBinDir, 'npm');
+
+    const npmCmd = fs.existsSync(portableNpm) ? portableNpm : isWin ? 'npm.cmd' : 'npm';
+    const pathSep = isWin ? ';' : ':';
+    const currentPath = process.env.PATH || process.env.Path || '';
+    const nextPath = fs.existsSync(portableBinDir)
+      ? `${portableBinDir}${pathSep}${currentPath}`
+      : currentPath;
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: nextPath,
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1',
+    };
+    if (isWin) {
+      env.Path = nextPath;
+    }
+
+    const child = spawn(npmCmd, args, {
+      cwd: installDir,
+      env,
+      shell: isWin,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const tailChunks: string[] = [];
+    // Letzte Log-Ausgaben sammeln, um bei Fehlern eine präzise Diagnose anzeigen zu können
+    const recordChunk = (chunk: Buffer) => {
+      tailChunks.push(chunk.toString('utf8'));
+      if (tailChunks.length > 25) {
+        tailChunks.shift();
+      }
+    };
+    child.stdout?.on('data', recordChunk);
+    child.stderr?.on('data', recordChunk);
+
+    child.once('error', (err) => {
+      reject(new Error(`npm konnte nicht gestartet werden (${err.message}).`));
+    });
+    child.once('close', (code) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        const snippet = tailChunks.join('').trim().slice(-400);
+        reject(new Error(`npm ${args.join(' ')} fehlgeschlagen (Code ${code}): ${snippet || 'Unbekannter Fehler'}`));
+      }
+    });
+  });
+}
+
+/**
+ * Installiert das Update direkt innerhalb der laufenden App (Node.js) mit sichtbarem Fortschritt:
+ * 1. Lädt das neueste GitHub-Archiv direkt herunter (ohne PowerShell-Skript).
+ * 2. Entpackt und aktualisiert die Programmdateien unter Erhalt von `node_modules` & `.env`.
+ * 3. Führt bei geänderten Paketen `npm install` sowie anschließend `npm run build` aus.
+ * 4. Startet die App erst nach vollständig erfolgreichem Build sauber neu (`app.relaunch()`).
+ * Bei jedem Fehler bleibt die App offen und zeigt eine verständliche Meldung an.
  * @param emit Status-Emitter zum Aktualisieren der UI.
- * @returns Angabe, ob der Update-Vorgang erfolgreich angestoßen wurde.
+ * @returns Angabe, ob der Update-Vorgang erfolgreich abgeschlossen und der Neustart angestoßen wurde.
  */
 export async function installGitHubUpdate(
   emit: (payload: UpdateStatusPayload) => void,
@@ -256,166 +473,162 @@ export async function installGitHubUpdate(
 
   // Im gepackten Installer übernimmt electron-updater den Neustart samt Paket-Installation
   if (app.isPackaged) {
-    emit({ status: 'installing', currentVersion });
+    emit({ status: 'installing', currentVersion, progress: 90, message: 'Installiere Update...' });
     autoUpdater.quitAndInstall(false, true);
     return { started: true };
   }
 
   const installDir = getRepoRootDir();
 
-  // Entwickler-Git-Repositories niemals still mit dem Web-Installer überschreiben
+  // Entwickler-Git-Repositories niemals still mit dem Web-Updater überschreiben
   if (fs.existsSync(path.join(installDir, '.git'))) {
     const msg =
-      'Entwickler-Git-Repository erkannt (.git). Bitte aktualisiere lokal über "git pull && npm run build" statt über den Auto-Installer.';
-    emit({
-      status: 'error',
-      currentVersion,
-      message: msg,
-    });
+      'Entwickler-Git-Repository erkannt (.git). Bitte aktualisiere lokal über "git pull && npm run build".';
+    emit({ status: 'error', currentVersion, message: msg });
     return { started: false, message: msg };
   }
 
-  const isWin = process.platform === 'win32';
-  const scriptName = isWin ? 'install.ps1' : 'install.sh';
-
-  emit({
-    status: 'downloading',
-    currentVersion,
-    message: 'Bereite Update-Paket von GitHub vor...',
-  });
-
-  let scriptContent = '';
-  // Aktuelles Installationsskript von GitHub laden (bei Offline-Zustand unten Fallback auf lokale Kopie)
-  try {
-    const res = await fetch(`${REPO_RAW_BASE}/${scriptName}?t=${Date.now()}`, {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(15000),
-    });
-    if (res.ok) {
-      scriptContent = await res.text();
-    }
-  } catch {
-    // Fallback auf lokale Skriptkopie im Installationsordner
-  }
-
-  // Falls GitHub nicht erreichbar war oder leer antwortete, lokale Installer-Kopie aus dem Installationsordner nutzen
-  if (!scriptContent) {
-    const localScript = path.join(installDir, scriptName);
-    if (fs.existsSync(localScript)) {
-      scriptContent = fs.readFileSync(localScript, 'utf8');
-    }
-  }
-
-  // Ohne verfügbares Update-Skript Vorgang kontrolliert mit Fehlermeldung abbrechen
-  if (!scriptContent) {
-    const payload: UpdateStatusPayload = {
-      status: 'error',
-      currentVersion,
-      message: 'Updater-Skript konnte nicht von GitHub geladen werden.',
-    };
-    emit(payload);
-    return { started: false, message: payload.message };
-  }
-
-  // Alte Temp-Reste bereinigen und Skript in eigenem Update-Ordner ablegen
   cleanupOldUpdateArtifacts();
   const updateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kontakt-import-update-'));
-  const tempScript = path.join(updateDir, scriptName);
 
-  // Für Windows PowerShell 5.1 als reines ASCII schreiben, unter macOS/Linux UTF-8 + Ausführungsrecht setzen
-  fs.writeFileSync(tempScript, scriptContent, isWin ? 'ascii' : 'utf8');
-  if (!isWin) {
-    fs.chmodSync(tempScript, 0o755);
-  }
-
-  emit({
-    status: 'restarting',
-    currentVersion,
-    message: 'Update wird im Hintergrund installiert — Kontakt-Import startet gleich automatisch neu...',
-  });
-
-  const childEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    KI_INSTALL_DIR: installDir,
-    KI_DESKTOP_SHORTCUT: 'keep',
-    KI_NO_LAUNCH: '0',
-    KI_WAIT_PID: String(process.pid),
-    KI_SELF_DELETE: '1',
-    KI_CLEANUP_DIR: updateDir,
-  };
-
-  /**
-   * Startet den entkoppelten Updater-Kindprozess und wartet kurz auf das `'spawn'`- bzw. `'error'`-Ereignis,
-   * damit Startfehler wie `EACCES` (blockierte `powershell.exe`) sauber abgefangen werden können,
-   * bevor die laufende App beendet wird.
-   * @param command Auszuführende Shell/Binary (z. B. `powershell.exe`, `pwsh.exe` oder `/bin/bash`).
-   * @param args Kommandozeilen-Argumente für den Kindprozess.
-   * @param env Umgebungsvariablen für das Update-Skript.
-   */
-  const spawnDetachedChecked = (
-    command: string,
-    args: string[],
-    env: NodeJS.ProcessEnv,
-  ): Promise<void> =>
-    new Promise((resolve, reject) => {
-      const child = spawn(command, args, {
-        cwd: os.tmpdir(),
-        env,
-        detached: true,
-        windowsHide: true,
-        shell: false,
-        stdio: 'ignore',
-      });
-      // Nach erfolgreichem Prozessstart etwaige spätere Fehler abfangen, entkoppeln und auflösen
-      child.once('spawn', () => {
-        child.on('error', () => {
-          // Entkoppelte Fehler nach dem Start dürfen den Elternprozess kurz vor dem Beenden nicht mehr stören
-        });
-        child.unref();
-        resolve();
-      });
-      // Startfehler wie ENOENT oder EACCES direkt an den Aufrufer zurückgeben
-      child.once('error', (err) => {
-        reject(err);
-      });
+  // Gesamten Update-Ablauf absichern, damit Fehler sichtbar gemeldet werden und die App nicht stumm schließt
+  try {
+    emit({
+      status: 'downloading',
+      currentVersion,
+      progress: 10,
+      message: 'Lade neue Version von GitHub herunter...',
     });
 
-  // Abgekoppelten (detached) Kindprozess starten und Startfehler vor app.exit(0) abfangen
-  try {
-    // Unter Windows primär powershell.exe nutzen und bei Blockierung/Fehlen auf pwsh.exe ausweichen
-    if (isWin) {
-      const winArgs = [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-WindowStyle',
-        'Hidden',
-        '-File',
-        tempScript,
-      ];
-      try {
-        await spawnDetachedChecked('powershell.exe', winArgs, childEnv);
-      } catch {
-        // Fallback auf PowerShell 7 (`pwsh.exe`), falls `powershell.exe` durch Sicherheitsrichtlinien blockiert ist
-        await spawnDetachedChecked('pwsh.exe', winArgs, childEnv);
+    const res = await fetch(`${REPO_ZIP_URL}?t=${Date.now()}`, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(60000),
+    });
+    // HTTP-Fehler beim Archiv-Download sofort abfangen
+    if (!res.ok) {
+      throw new Error(`GitHub-Download fehlgeschlagen (HTTP ${res.status}).`);
+    }
+
+    // Stream stückweise lesen, um den Ladebalken flüssig zwischen 10 % und 45 % zu bewegen
+    const totalBytes = Number(res.headers.get('content-length') || 0);
+    const chunks: Uint8Array[] = [];
+    let receivedBytes = 0;
+    if (res.body) {
+      const reader = res.body.getReader();
+      // Alle Datenblöcke aus dem Response-Stream einsammeln
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          receivedBytes += value.byteLength;
+          const pct = totalBytes > 0
+            ? Math.min(45, 10 + Math.round((receivedBytes / totalBytes) * 35))
+            : Math.min(40, 15 + Math.round(receivedBytes / 200000));
+          emit({
+            status: 'downloading',
+            currentVersion,
+            progress: pct,
+            message: `Lade Update herunter (${(receivedBytes / 1024 / 1024).toFixed(1)} MB)...`,
+          });
+        }
       }
     } else {
-      await spawnDetachedChecked('/bin/bash', [tempScript], childEnv);
+      chunks.push(new Uint8Array(await res.arrayBuffer()));
     }
-  } catch (err) {
-    // Bei fehlgeschlagenem Prozessstart den temporären Update-Ordner sofort wieder aufräumen
+
+    const zipBuffer = Buffer.concat(chunks);
+    emit({
+      status: 'installing',
+      currentVersion,
+      progress: 50,
+      message: 'Entpacke neue Programmdateien...',
+    });
+
+    const extractRoot = path.join(updateDir, 'src');
+    extractZipBufferToDir(zipBuffer, extractRoot);
+
+    // Entpackten Stammordner (`Kontakt-Import-main`) bestimmen
+    const topDirs = fs
+      .readdirSync(extractRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory());
+    const sourceDir = topDirs.length === 1 ? path.join(extractRoot, topDirs[0].name) : extractRoot;
+
+    // Neue Zielversion aus der heruntergeladenen package.json auslesen
+    let targetVersion = currentVersion;
+    try {
+      const newPkg = JSON.parse(fs.readFileSync(path.join(sourceDir, 'package.json'), 'utf8')) as {
+        version?: string;
+      };
+      if (newPkg.version) targetVersion = newPkg.version;
+    } catch {
+      // Falls nicht lesbar, bisherige Versionsangabe belassen
+    }
+
+    const prevDepSig = readDependencySignature(installDir);
+    const nextDepSig = readDependencySignature(sourceDir);
+
+    emit({
+      status: 'installing',
+      currentVersion,
+      version: targetVersion,
+      progress: 62,
+      message: `Aktualisiere auf Version v${targetVersion}...`,
+    });
+    copyUpdatedSourceTree(sourceDir, installDir, true);
+
+    // Nur bei tatsächlich geänderten Paket-Abhängigkeiten `npm install` ausführen (spart Zeit & Bandbreite)
+    if (prevDepSig !== nextDepSig) {
+      emit({
+        status: 'installing',
+        currentVersion,
+        version: targetVersion,
+        progress: 72,
+        message: 'Installiere aktualisierte Programmbibliotheken...',
+      });
+      await runNpmCommand(installDir, ['install', '--no-audit', '--no-fund']);
+    }
+
+    emit({
+      status: 'installing',
+      currentVersion,
+      version: targetVersion,
+      progress: 85,
+      message: 'Erstelle neue Version (einen kleinen Moment)...',
+    });
+    await runNpmCommand(installDir, ['run', 'build']);
+
+    // Temporäres Update-Verzeichnis nach erfolgreichem Build sauber aufräumen
     try {
       fs.rmSync(updateDir, { recursive: true, force: true });
     } catch {
-      // Aufräumfehler nach bereits fehlgeschlagenem Start ignorieren
+      // Aufräumfehler nach erfolgreichem Build ignorieren
+    }
+
+    emit({
+      status: 'restarting',
+      currentVersion,
+      version: targetVersion,
+      progress: 100,
+      message: `Update auf v${targetVersion} fertig! Kontakt-Import startet jetzt neu...`,
+    });
+
+    // Erst nach vollständig abgeschlossenem Build neu starten, damit die neue Version garantiert geladen wird
+    setTimeout(() => {
+      app.relaunch();
+      app.exit(0);
+    }, 1000);
+
+    return { started: true };
+  } catch (err) {
+    // Temporären Ordner bei Fehler wieder entfernen und Nutzer klar informieren (App bleibt offen!)
+    try {
+      fs.rmSync(updateDir, { recursive: true, force: true });
+    } catch {
+      // Ignorieren
     }
     const detail = err instanceof Error ? err.message : String(err);
-    const manualCmd = isWin
-      ? 'irm https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main/install.ps1 | iex'
-      : 'curl -fsSL https://raw.githubusercontent.com/nicolasb-wq/Kontakt-Import/main/install.sh | bash';
-    const msg =
-      `Der Hintergrund-Updater konnte nicht gestartet werden (${detail}). ` +
-      `Bitte führe die Aktualisierung manuell aus: ${manualCmd}`;
+    const msg = `Das Update konnte nicht abgeschlossen werden: ${detail}`;
     emit({
       status: 'error',
       currentVersion,
@@ -423,11 +636,4 @@ export async function installGitHubUpdate(
     });
     return { started: false, message: msg };
   }
-
-  // Laufende Instanz erst nach bestätigtem Kindprozess-Start und kurzer Status-Auslieferung beenden
-  setTimeout(() => {
-    app.exit(0);
-  }, 500);
-
-  return { started: true };
 }
